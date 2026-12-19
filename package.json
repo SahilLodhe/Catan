@@ -1,0 +1,13 @@
+{
+  "name": "hex-settlers-workspace",
+  "private": true,
+  "packageManager": "pnpm@10.30.1",
+  "scripts": {
+    "test": "pnpm -r --if-present test",
+    "typecheck": "pnpm -r --if-present typecheck",
+    "build": "pnpm -r --if-present build"
+  },
+  "devDependencies": {
+    "typescript": "^5.6.0"
+  }
+}
