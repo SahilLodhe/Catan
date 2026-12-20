@@ -14,7 +14,7 @@ const ACTION_TYPES = new Set<Action['type']>([
   'PLACE_SETTLEMENT', 'PLACE_ROAD', 'ROLL_DICE', 'DISCARD', 'MOVE_ROBBER', 'STEAL',
   'BUILD_ROAD', 'BUILD_SETTLEMENT', 'BUILD_CITY', 'BUY_DEV_CARD', 'PLAY_KNIGHT',
   'PLAY_ROAD_BUILDING', 'PLAY_YEAR_OF_PLENTY', 'PLAY_MONOPOLY', 'BANK_TRADE',
-  'OFFER_TRADE', 'ACCEPT_TRADE', 'REJECT_TRADE', 'CONFIRM_TRADE', 'CANCEL_TRADE',
+  'OFFER_TRADE', 'ACCEPT_TRADE', 'REJECT_TRADE', 'COUNTER_TRADE', 'CONFIRM_TRADE', 'CANCEL_TRADE',
   'END_TURN', 'END_SPECIAL_BUILD',
 ]);
 
@@ -200,6 +200,21 @@ export function validateAction(s: GameState, a: Action): string | null {
       const want = a.type === 'ACCEPT_TRADE' ? 'accepted' : 'rejected';
       if (t.responses[pid] === want) return `already ${want}`;
       if (a.type === 'ACCEPT_TRADE' && !hasResources(p.resources, t.get)) return 'insufficient resources';
+      return null;
+    }
+    case 'COUNTER_TRADE': {
+      // `give`/`get` are from the turn player's point of view, like OFFER_TRADE.
+      if (s.phase !== 'main') return 'not in main phase';
+      const t = s.pendingTrade;
+      if (!t || t.id !== a.tradeId) return 'no such trade';
+      if (!t.to.includes(pid) || t.counterBy) return 'cannot counter this trade';
+      if (t.responses[pid] !== 'pending') return 'you already responded to this trade';
+      const give = parseResourceCounts(a.give);
+      const get = parseResourceCounts(a.get);
+      if (!give || !get) return 'malformed resources';
+      if (totalResources(give) === 0 || totalResources(get) === 0) return 'both sides must be non-empty';
+      if (RESOURCES.some((r) => give[r] > 0 && get[r] > 0)) return 'cannot trade a resource for itself';
+      if (!hasResources(p.resources, get)) return 'insufficient resources';
       return null;
     }
     case 'CONFIRM_TRADE': {

@@ -393,6 +393,22 @@ function reduce(d: GameState, a: Action, events: GameEvent[], rng: Rng): void {
       }
       return;
     }
+    case 'COUNTER_TRADE': {
+      // The counter replaces the open offer; the turn player (still `from`) now decides.
+      const t = d.pendingTrade!;
+      events.push({ type: 'TRADE_COUNTERED', tradeId: t.id, by: p.id });
+      d.tradeSeq += 1;
+      d.pendingTrade = {
+        id: d.tradeSeq,
+        from: t.from,
+        to: [p.id],
+        give: parseResourceCounts(a.give)!,
+        get: parseResourceCounts(a.get)!,
+        responses: { [p.id]: 'accepted' },
+        counterBy: p.id,
+      };
+      return;
+    }
     case 'CONFIRM_TRADE': {
       const t = d.pendingTrade!;
       const other = getPlayer(d, a.withPlayer)!;

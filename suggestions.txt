@@ -1,0 +1,9 @@
+timer during placement of houses at the starting, upto 2 minutes and 20 seconds for the respective road placement(in case of a human player)
+grey out the decline option when someone offers us a trade whose materials I don't have and also provide an option to propose a counter trade to the incoming trade.
+also provide a timer for accepting trades, upto  20s(in case of a human player)
+
+improve the UI, user cannot understand which hex is which resource.
+describe what the development card does.
+
+the development card : year of plenty : don't keep 10 cards in front of the user(5 cards, 2 cards of the same resource) keep just 5 cards, when the user clicks on one card, slide down the card to let the user know that he has selected the card, if the user selects the same card teice, slide down another card of the same type above it only)
+ALSO, PROVIDE A MIC OPTION FOR ALL THE PLAYERS TO SPEAK ON LIVE TIME

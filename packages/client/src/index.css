@@ -1,1 +1,51 @@
 @import "tailwindcss";
+
+/* Surfaces, ink and chart colours come from the dataviz reference palette (dark mode). */
+@theme {
+  --color-plane: #0b0b0b;
+  --color-surface: #191919;
+  --color-raised: #232323;
+  --color-ink: #efefef;
+  --color-ink2: #9c9c9c;
+  --color-hair: #303030;
+  --color-axis: #474747;
+  --color-series: #338ced; /* categorical slot 1 / sequential step 400 */
+  --color-track: #0e3d7e; /* same-ramp meter track (sequential step 700) */
+  --color-context: #7d7d7d; /* de-emphasis gray */
+  --color-crit: #dc3c3d;
+  --color-warn: #fbb315;
+  --color-good: #0aac23;
+  --font-sans: system-ui, -apple-system, "Segoe UI", sans-serif;
+}
+
+html,
+body,
+#root {
+  height: 100%;
+}
+body {
+  margin: 0;
+  background: var(--color-plane);
+  color: var(--color-ink);
+  font-family: var(--font-sans);
+}
+button {
+  cursor: pointer;
+}
+button:disabled {
+  cursor: not-allowed;
+}
+:focus-visible {
+  outline: 2px solid var(--color-series);
+  outline-offset: 2px;
+}
+@keyframes target-pulse {
+  0%, 100% { opacity: 0.35; }
+  50% { opacity: 0.95; }
+}
+.target-pulse {
+  animation: target-pulse 1.4s ease-in-out infinite;
+}
+@media (prefers-reduced-motion: reduce) {
+  .target-pulse { animation: none; opacity: 0.8; }
+}

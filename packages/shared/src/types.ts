@@ -108,6 +108,8 @@ export interface PendingTrade {
   give: ResourceCounts;
   get: ResourceCounts;
   responses: Record<PlayerId, 'pending' | 'accepted' | 'rejected'>;
+  /** Set when this offer is a recipient's counter-proposal: `from` is still the turn player, who now decides. */
+  counterBy?: PlayerId;
 }
 
 export interface SpecialBuildState {
@@ -208,6 +210,7 @@ export type Action =
   | (Base<'OFFER_TRADE'> & { give: ResourceCounts; get: ResourceCounts; to?: PlayerId[] })
   | (Base<'ACCEPT_TRADE'> & { tradeId: number })
   | (Base<'REJECT_TRADE'> & { tradeId: number })
+  | (Base<'COUNTER_TRADE'> & { tradeId: number; give: ResourceCounts; get: ResourceCounts })
   | (Base<'CONFIRM_TRADE'> & { tradeId: number; withPlayer: PlayerId })
   | (Base<'CANCEL_TRADE'> & { tradeId: number })
   | Base<'END_TURN'>
