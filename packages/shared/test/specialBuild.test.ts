@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { type GameState, activePlayerId, applyAction, getLegalMoves, vertexSatisfiesDistance } from '../src';
+import { type GameState, activePlayerId, applyAction, createGame, getLegalMoves, vertexSatisfiesDistance } from '../src';
 import { autoSetup, newGame, rollTotal, setHand, tweak } from './helpers';
 
 const SBP_ALLOWED = new Set(['BUILD_ROAD', 'BUILD_SETTLEMENT', 'BUILD_CITY', 'END_SPECIAL_BUILD']);
@@ -109,5 +109,44 @@ describe('special building phase (5-6 players)', () => {
     expect(s.winner).toBe('p2');
     expect(s.phase).toBe('gameOver');
     expect(getLegalMoves(s, 'p2')).toEqual([]);
+  });
+});
+
+describe('special building phase is optional', () => {
+  const ids = (n: number) => Array.from({ length: n }, (_, i) => ({ id: `p${i + 1}` }));
+  const afterTurn = (n: number, specialBuildPhase?: boolean): GameState => {
+    let s = autoSetup(createGame({ players: ids(n), seed: 7, ...(specialBuildPhase === undefined ? {} : { specialBuildPhase }) }));
+    s = rollTotal(s, 6);
+    return applyAction(s, { type: 'END_TURN', playerId: 'p1' });
+  };
+
+  it('is on by default for 5-6 players, and can be chosen off or on', () => {
+    expect(createGame({ players: ids(5), seed: 1 }).specialBuildEnabled).toBe(true);
+    expect(createGame({ players: ids(5), seed: 1, specialBuildPhase: true }).specialBuildEnabled).toBe(true);
+    expect(createGame({ players: ids(6), seed: 1, specialBuildPhase: false }).specialBuildEnabled).toBe(false);
+  });
+
+  it('with it off, a 5-6 player game goes straight to the next player\'s roll', () => {
+    for (const n of [5, 6]) {
+      const s = afterTurn(n, false);
+      expect(s.mode).toBe('extended');
+      expect(s.phase).toBe('roll');
+      expect(s.specialBuild).toBeNull();
+      expect(activePlayerId(s)).toBe('p2');
+      expect(getLegalMoves(s, 'p2').map((a) => a.type)).toEqual(['ROLL_DICE']);
+    }
+  });
+
+  it('with it on, the same turn end opens the phase', () => {
+    const s = afterTurn(5, true);
+    expect(s.phase).toBe('specialBuild');
+    expect(s.specialBuild!.queue).toEqual(['p2', 'p3', 'p4', 'p5']);
+  });
+
+  it('never applies to 3-4 player games, whatever the option says', () => {
+    expect(createGame({ players: ids(4), seed: 1, specialBuildPhase: true }).specialBuildEnabled).toBe(false);
+    const s = afterTurn(4, true);
+    expect(s.phase).toBe('roll');
+    expect(s.specialBuild).toBeNull();
   });
 });

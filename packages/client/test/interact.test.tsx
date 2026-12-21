@@ -4,6 +4,7 @@
 import { cleanup, fireEvent, render, screen } from '@testing-library/react';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { CounterOffer } from '../src/components/CounterOffer';
+import { Lobby } from '../src/components/Lobby';
 import { YearOfPlentyPicker } from '../src/components/YearOfPlenty';
 
 afterEach(cleanup);
@@ -132,5 +133,29 @@ describe('mistake audit', () => {
     expect(screen.getByText('Dice rolls')).toBeTruthy();
     expect(screen.getByText('Awards')).toBeTruthy();
     expect(document.querySelectorAll('[aria-label$="times, expected about"], g[aria-label*="rolled"]').length).toBe(11);
+  });
+});
+
+describe('lobby: Special Building Phase question', () => {
+  const group = () => screen.queryByRole('radiogroup', { name: 'Special Building Phase' });
+
+  it('only asks when 5-6 players is chosen, defaulting to Yes', () => {
+    render(<Lobby />);
+    expect(group()).toBeNull(); // 3-4 players: no such phase
+    fireEvent.click(screen.getByRole('radio', { name: /5-6 players/ }));
+    expect(group()).not.toBeNull();
+    expect(screen.getByRole('radio', { name: 'Yes' }).getAttribute('aria-checked')).toBe('true');
+    expect(screen.getByRole('radio', { name: 'No' }).getAttribute('aria-checked')).toBe('false');
+    expect(screen.getByText(/build-only turn/)).toBeTruthy();
+  });
+
+  it('switches to No with a plain-rules explanation, and disappears when going back to 3-4', () => {
+    render(<Lobby />);
+    fireEvent.click(screen.getByRole('radio', { name: /5-6 players/ }));
+    fireEvent.click(screen.getByRole('radio', { name: 'No' }));
+    expect(screen.getByRole('radio', { name: 'No' }).getAttribute('aria-checked')).toBe('true');
+    expect(screen.getByText(/Normal Catan turns/)).toBeTruthy();
+    fireEvent.click(screen.getByRole('radio', { name: /3-4 players/ }));
+    expect(group()).toBeNull();
   });
 });

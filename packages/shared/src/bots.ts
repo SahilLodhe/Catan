@@ -18,7 +18,7 @@ import {
   publicVictoryPoints,
   tradeRatio,
 } from './rules';
-import type { Action, ActionType, EdgeId, GameState, HexId, PlayerId, Resource, ResourceCounts } from './types';
+import type { Action, ActionType, EdgeId, GameState, HexId, PendingTrade, PlayerId, Resource, ResourceCounts } from './types';
 
 /**
  * A bot is a pure decision function over the full game state. The server (or simulator)
@@ -188,7 +188,7 @@ export class MediumBot implements BotAgent {
       case 'specialBuild':
         return this.buildStep(state, pid, legal) ?? has('END_SPECIAL_BUILD')[0] ?? null;
       case 'main':
-        return state.pendingTrade ? this.tradeTurn(state, pid, legal) : this.mainTurn(state, pid, legal);
+        return state.trades.length > 0 ? this.tradeTurn(state, pid, legal) : this.mainTurn(state, pid, legal);
       default:
         return null;
     }
@@ -369,22 +369,24 @@ export class MediumBot implements BotAgent {
   // --------------------------------------------------------- pending trade
 
   private tradeTurn(state: GameState, pid: PlayerId, legal: Action[]): Action | null {
-    const t = state.pendingTrade!;
-    if (t.from === pid) {
-      const confirms = legal.filter((a): a is Extract<Action, { type: 'CONFIRM_TRADE' }> => a.type === 'CONFIRM_TRADE');
-      if (confirms.length > 0) {
-        // Prefer trading with whoever is furthest behind.
-        return weightedBest(confirms, (a) => -publicVictoryPoints(state, a.withPlayer));
-      }
-      return legal.find((a) => a.type === 'CANCEL_TRADE') ?? null;
+    // As a recipient: answer the first deal still waiting on me.
+    const waiting = state.trades.find((t) => t.from !== pid && t.responses[pid] === 'pending');
+    if (waiting) {
+      const accept = legal.find((a) => a.type === 'ACCEPT_TRADE' && a.tradeId === waiting.id);
+      if (accept && this.worthAccepting(state, pid, waiting)) return accept;
+      return legal.find((a) => a.type === 'REJECT_TRADE' && a.tradeId === waiting.id) ?? null;
     }
-    const accept = legal.find((a) => a.type === 'ACCEPT_TRADE');
-    if (accept && this.worthAccepting(state, pid)) return accept;
-    return legal.find((a) => a.type === 'REJECT_TRADE') ?? null;
+    // As the proposer: take the best accepted deal nobody is still answering, else drop a dead one.
+    const settled = state.trades.filter((t) => t.from === pid && !t.to.some((id) => t.responses[id] === 'pending'));
+    const confirms = legal.filter((a): a is Extract<Action, { type: 'CONFIRM_TRADE' }> => a.type === 'CONFIRM_TRADE' && settled.some((t) => t.id === a.tradeId));
+    if (confirms.length > 0) {
+      // Prefer trading with whoever is furthest behind.
+      return weightedBest(confirms, (a) => -publicVictoryPoints(state, a.withPlayer));
+    }
+    return legal.find((a) => a.type === 'CANCEL_TRADE' && settled.some((t) => t.id === a.tradeId)) ?? null;
   }
 
-  private worthAccepting(state: GameState, pid: PlayerId): boolean {
-    const t = state.pendingTrade!;
+  private worthAccepting(state: GameState, pid: PlayerId, t: PendingTrade): boolean {
     const leader = vpLeader(state);
     if (leader && leader.id === t.from && leader.vp >= 6) return false;
     const hand = getPlayer(state, pid)!.resources;

@@ -1,12 +1,13 @@
 import { useEffect, useMemo, useState } from 'react';
-import { type Board as BoardT, type GameOverPayload, type Mistake, type MistakeType, SCORE_MAX, type Scorecard } from '@hex/shared';
+import { type Board as BoardT, type GameOverPayload, type Mistake, type MistakeType, SCORE_MAX, type Scorecard, ratingTier } from '@hex/shared';
 import { cx, playerColor } from '../lib/theme';
 import { AwardsGrid, DiceHistogram, MistakeSnapshot } from './PostGame';
+import { Delta } from './account/bits';
 import { Btn, Modal } from './ui';
 
 // ---------------------------------------------------------------- content
 
-const COMPONENTS = [
+export const COMPONENTS = [
   { key: 'openingPlacement', label: 'Opening placement EV', blurb: 'How strong your two starting settlements were compared with the best sites still open when you picked.' },
   { key: 'resourceEfficiency', label: 'Resource efficiency', blurb: 'Cards turned into builds versus cards lost to 7-discards, theft, or left idle at the end of your turns.' },
   { key: 'boardTempo', label: 'Board & tempo control', blurb: 'Your share of board production, victory-point pace, and holding Longest Road / Largest Army.' },
@@ -14,7 +15,7 @@ const COMPONENTS = [
   { key: 'luckAdjusted', label: 'Luck-adjusted execution', blurb: 'Victory points earned versus what the dice alone should have paid for, after removing lucky or unlucky rolls.' },
 ] as const;
 
-const MISTAKE_LABEL: Record<MistakeType, string> = {
+export const MISTAKE_LABEL: Record<MistakeType, string> = {
   opening_pips: 'Opening pips',
   seven_out_overholding: '7-out over-holding',
   trade_with_leader: 'Traded with leader',
@@ -30,7 +31,7 @@ const fmt = (n: number, d = 1): string => n.toFixed(d).replace(/\.0$/, '');
 // one hue for magnitude (sequential), gray for context, text in text tokens (never series colour).
 
 /** Meter: a value against its own cap, in a same-hue track. */
-function Meter({ label, blurb, value, max }: { label: string; blurb: string; value: number; max: number }) {
+export function Meter({ label, blurb, value, max }: { label: string; blurb: string; value: number; max: number }) {
   const [tip, setTip] = useState(false);
   const pct = Math.max(0, Math.min(1, value / max));
   return (
@@ -332,6 +333,14 @@ export function ScoreModal({ over, mePlayerId, onClose, board = null }: { over: 
             Ranked #{ranked.indexOf(card.playerId) + 1} of {cards.length} · {d.finalVP} VP{d.won ? ' · winner' : ''}
           </p>
         </div>
+        {over.ratings?.[card.playerId]?.rated && (
+          <div className="-mt-3 flex flex-wrap items-center gap-x-3 gap-y-1 rounded-md border border-hair bg-raised px-3 py-2 text-sm" role="status">
+            <span className="text-ink2">Rating</span>
+            <span className="font-semibold tabular-nums">{over.ratings[card.playerId].before} → {over.ratings[card.playerId].after}</span>
+            <Delta delta={over.ratings[card.playerId].delta} />
+            <span className="text-xs text-ink2">{ratingTier(over.ratings[card.playerId].after)}</span>
+          </div>
+        )}
         {myAwards.length > 0 && (
           <ul className="-mt-3 flex flex-wrap gap-2" aria-label="Awards earned">
             {myAwards.map((a) => (

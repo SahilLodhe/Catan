@@ -1,5 +1,5 @@
 import { useState } from 'react';
-import { type Action, type Board, COSTS, type PlayerId, type PublicGameView, RESOURCES, type Resource } from '@hex/shared';
+import { type Action, type Board, COSTS, MAX_OPEN_OFFERS, type PendingTrade, type PlayerId, type PublicGameView, RESOURCES, type Resource } from '@hex/shared';
 import type { ClientState } from '../store';
 import { costText, emptyCounts, hasMove, missingFor, nameOf, whoMustAct } from '../lib/game';
 import { DEV_DESC, DEV_LABEL, RES, cx } from '../lib/theme';
@@ -26,6 +26,7 @@ interface Props {
   setArmed: (a: Armed) => void;
   onAct: (a: Action) => void;
   deadline?: ClientState['deadline'];
+  tradeDeadlines?: ClientState['tradeDeadlines'];
 }
 
 function ResourcePick({ value, onPick, disabled }: { value: Resource | null; onPick: (r: Resource) => void; disabled?: (r: Resource) => boolean }) {
@@ -40,39 +41,45 @@ function ResourcePick({ value, onPick, disabled }: { value: Resource | null; onP
   );
 }
 
-function TradeStatus({ view, me, moves, busy, onAct, deadline }: Pick<Props, 'view' | 'me' | 'moves' | 'busy' | 'onAct' | 'deadline'>) {
+type Clock = ClientState['tradeDeadlines'][number];
+
+const fmtCards = (rc: Record<string, number>): string => RESOURCES.filter((r) => rc[r] > 0).map((r) => `${rc[r]}${RES[r].emoji}`).join(' ');
+
+/** One open deal: an offer, or a counter-offer to one. Every deal has its own clock and its own buttons. */
+function TradeDeal({ t, view, me, moves, busy, onAct, clock }: Pick<Props, 'view' | 'me' | 'moves' | 'busy' | 'onAct'> & { t: PendingTrade; clock?: Clock }) {
   const [countering, setCountering] = useState(false);
-  const t = view.pendingTrade;
-  if (!t) return null;
-  const fmt = (rc: Record<string, number>): string => RESOURCES.filter((r) => rc[r] > 0).map((r) => `${rc[r]}${RES[r].emoji}`).join(' ');
   const mine = view.players.find((x) => x.id === me);
   const hand = mine?.resources ?? emptyCounts();
   const mineToAnswer = t.to.includes(me) && t.responses[me] === 'pending';
   const isCounter = t.counterBy !== undefined;
-  const canAccept = hasMove(moves, 'ACCEPT_TRADE');
+  const canAccept = moves.some((m) => m.type === 'ACCEPT_TRADE' && m.tradeId === t.id);
   const short = missingFor(hand, t.get);
-  const clock = deadline?.kind === 'trade' && deadline.playerIds.some((id) => id === me) ? deadline : null;
+  const confirms = moves.filter((m): m is Extract<Action, { type: 'CONFIRM_TRADE' }> => m.type === 'CONFIRM_TRADE' && m.tradeId === t.id);
+  // Whoever the clock is running for sees it; so does the proposer, who is waiting on it.
+  const showClock = clock && (clock.playerIds.includes(me) || t.from === me);
+  const clockLabel = isCounter ? (t.from === me ? 'to answer the counter, or it is declined' : 'for the turn player to answer') : clock?.playerIds.includes(me) ? 'to answer, or it is declined' : 'until unanswered players count as declined';
   return (
-    <div className="rounded-md border border-series/60 bg-track/20 p-3 text-sm" role="status">
+    <div className={cx('rounded-md border bg-track/20 p-3 text-sm', isCounter ? 'ml-5 border-hair' : 'border-series/60')} role="status" aria-label={isCounter ? `Counter-offer #${t.id}` : `Offer #${t.id}`}>
       {isCounter ? (
         <p>
-          <b>{t.counterBy === me ? 'You countered' : `${nameOf(view, t.counterBy)} countered`}</b>: {t.from === me ? 'you give' : `${nameOf(view, t.from)} gives`} {fmt(t.give)} and {t.from === me ? 'get' : 'gets'} {fmt(t.get)}
+          <span aria-hidden>↳ </span>
+          <b>{t.counterBy === me ? 'You countered' : `${nameOf(view, t.counterBy)} countered`}</b>: {t.from === me ? 'you give' : `${nameOf(view, t.from)} gives`} {fmtCards(t.give)} and {t.from === me ? 'get' : 'gets'} {fmtCards(t.get)}
         </p>
       ) : (
         <p>
-          <b>{t.from === me ? 'You offer' : `${nameOf(view, t.from)} offers`}</b> {fmt(t.give)} for {fmt(t.get)}
+          <b>{t.from === me ? 'You offer' : `${nameOf(view, t.from)} offers`}</b> {fmtCards(t.give)} for {fmtCards(t.get)}
         </p>
       )}
       {!isCounter && (
         <p className="mt-1 flex flex-wrap gap-x-3 text-xs text-ink2">
           {t.to.map((id) => (
             <span key={id}>
-              {id === me ? 'You' : nameOf(view, id)}: {t.responses[id] === 'accepted' ? '✔ accepted' : t.responses[id] === 'rejected' ? '✖ declined' : '… thinking'}
+              {id === me ? 'You' : nameOf(view, id)}: {t.responses[id] === 'accepted' ? '✔ accepted' : t.responses[id] === 'rejected' ? '✖ declined' : t.responses[id] === 'countered' ? '↔ countered' : '… thinking'}
             </span>
           ))}
         </p>
       )}
-      {clock && <Timer className="mt-2" endsAt={clock.endsAt} totalMs={clock.totalMs} label={isCounter ? 'to answer the counter' : 'to answer, or it is declined'} />}
+      {showClock && <Timer className="mt-2" endsAt={clock.endsAt} totalMs={clock.totalMs} label={clockLabel} />}
       <div className="mt-2 flex flex-wrap gap-2">
         {mineToAnswer && !isCounter && (
           <>
@@ -83,7 +90,7 @@ function TradeStatus({ view, me, moves, busy, onAct, deadline }: Pick<Props, 'vi
         )}
         {t.from === me && (
           <>
-            {moves.filter((m): m is Extract<Action, { type: 'CONFIRM_TRADE' }> => m.type === 'CONFIRM_TRADE').map((m) => (
+            {confirms.map((m) => (
               <Btn key={m.withPlayer} variant="primary" disabled={busy} onClick={() => onAct(m)}>{isCounter ? 'Accept counter' : `Trade with ${nameOf(view, m.withPlayer)}`}</Btn>
             ))}
             <Btn disabled={busy} onClick={() => onAct({ type: 'CANCEL_TRADE', playerId: me, tradeId: t.id })}>{isCounter ? 'Decline counter' : 'Cancel offer'}</Btn>
@@ -91,14 +98,31 @@ function TradeStatus({ view, me, moves, busy, onAct, deadline }: Pick<Props, 'vi
         )}
       </div>
       {mineToAnswer && !isCounter && !canAccept && <p className="mt-1.5 text-xs text-warn">▲ You can't accept: you need {costText(short)} more. You can still counter or decline.</p>}
-      {t.from === me && isCounter && moves.every((m) => m.type !== 'CONFIRM_TRADE') && <p className="mt-1.5 text-xs text-warn">▲ You can't accept this counter: one of you no longer holds the cards.</p>}
+      {t.from === me && isCounter && confirms.length === 0 && <p className="mt-1.5 text-xs text-warn">▲ You can't accept this counter: one of you no longer holds the cards.</p>}
       {mineToAnswer && !isCounter && countering && <CounterOffer t={t} me={me} hand={hand} busy={busy} onSend={(a) => { setCountering(false); onAct(a); }} onClose={() => setCountering(false)} />}
     </div>
   );
 }
 
+/** Every open deal, grouped by thread: an offer with the counter-offers made to it indented underneath. */
+function TradeThreads({ view, me, moves, busy, onAct, tradeDeadlines }: Pick<Props, 'view' | 'me' | 'moves' | 'busy' | 'onAct'> & { tradeDeadlines: Clock[] }) {
+  if (view.trades.length === 0) return null;
+  const threads = [...new Set(view.trades.map((t) => t.threadId))];
+  return (
+    <div className="flex flex-col gap-3" role="group" aria-label="Open trades">
+      {threads.map((id) => (
+        <div key={id} className="flex flex-col gap-1.5">
+          {view.trades.filter((t) => t.threadId === id).map((t) => (
+            <TradeDeal key={t.id} t={t} view={view} me={me} moves={moves} busy={busy} onAct={onAct} clock={tradeDeadlines.find((c) => c.tradeId === t.id)} />
+          ))}
+        </div>
+      ))}
+    </div>
+  );
+}
+
 export function ActionDock(p: Props) {
-  const { view, board, me, moves, busy, armed, setArmed, onAct, deadline } = p;
+  const { view, board, me, moves, busy, armed, setArmed, onAct, tradeDeadlines = [] } = p;
   const [trading, setTrading] = useState(false);
   const [picker, setPicker] = useState<null | 'yop' | 'mono'>(null);
   const [mono, setMono] = useState<Resource | null>(null);
@@ -178,15 +202,23 @@ export function ActionDock(p: Props) {
       );
       break;
     case 'main': {
-      if (waiting && !view.pendingTrade) {
+      const openTrades = view.trades.length > 0;
+      if (waiting && !openTrades) {
         body = <p className="text-sm text-ink2">{nameOf(view, acting[0])} is taking their turn…</p>;
         break;
       }
       const devTypes = [...new Set((mine.devCards ?? []).map((c) => c.type))].filter((t) => t !== 'victoryPoint');
-      const myTurn = acting.includes(me) && !view.pendingTrade;
+      const isTurnPlayer = view.players[view.currentPlayerIndex]?.id === me;
+      const myTurn = isTurnPlayer && !openTrades;
       body = (
         <div className="flex flex-col gap-3">
-          <TradeStatus view={view} me={me} moves={moves} busy={busy} onAct={act} deadline={deadline} />
+          <TradeThreads view={view} me={me} moves={moves} busy={busy} onAct={act} tradeDeadlines={tradeDeadlines} />
+          {isTurnPlayer && openTrades && (
+            <div className="flex flex-wrap items-center gap-2">
+              <Btn disabled={busy || !has('OFFER_TRADE')} title={has('OFFER_TRADE') ? 'Open another offer alongside these' : `At most ${MAX_OPEN_OFFERS} offers can be open at once`} onClick={() => setTrading(true)}>🤝 Add another offer</Btn>
+              <span className="text-xs text-ink2">Building and ending your turn wait until every open deal is accepted, declined or cancelled.</span>
+            </div>
+          )}
           {myTurn && (
             <>
               {buildRow}

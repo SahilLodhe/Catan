@@ -2,6 +2,7 @@ import { useState } from 'react';
 import type { RoomView, SeatConfig, SeatView } from '@hex/shared';
 import { store, useStore } from '../store';
 import { cx, playerColor } from '../lib/theme';
+import { RatingChip } from './account/bits';
 import { Btn, Card, Chip } from './ui';
 
 const seatCurrent = (s: SeatView): SeatConfig => (s.kind === 'bot' ? (s.botKind === 'easy' ? 'bot-easy' : 'bot-medium') : 'open');
@@ -13,12 +14,16 @@ function SeatRow({ seat, room, isHost, mine }: { seat: SeatView; room: RoomView;
       <span className="h-4 w-4 rounded-full ring-2 ring-black/40" style={{ background: playerColor(seat.index) }} aria-hidden />
       <span className="w-6 text-xs tabular-nums text-ink2">#{seat.index + 1}</span>
       <span className="min-w-0 flex-1">
-        <span className={cx('block truncate font-medium', seat.kind === 'open' && 'text-ink2')}>{seat.name}</span>
+        <span className={cx('flex items-center gap-2 truncate font-medium', seat.kind === 'open' && 'text-ink2')}>
+          {seat.userId ? <a href={`#/profile/${seat.userId}`} className="truncate hover:underline" onClick={(e) => e.stopPropagation()}>{seat.name}</a> : <span className="truncate">{seat.name}</span>}
+          {seat.rating != null && <RatingChip rating={seat.rating} />}
+        </span>
         <span className="mt-0.5 flex gap-1">
           {seat.index === room.hostSeat && <Chip tone="blue">Host</Chip>}
           {mine && <Chip tone="blue">You</Chip>}
           {seat.kind === 'human' && (seat.connected ? <Chip>Connected</Chip> : <Chip tone="crit">Disconnected</Chip>)}
           {seat.kind === 'bot' && <Chip>Bot</Chip>}
+          {seat.kind === 'human' && seat.userId == null && <Chip title="Not signed in: this game will not be rated">Guest</Chip>}
         </span>
       </span>
       {isHost && seat.kind !== 'human' && (
@@ -89,6 +94,15 @@ export function RoomLobby() {
               {[0, 250, 500, 1000, 2000, 3000].map((ms) => <option key={ms} value={ms}>{ms === 0 ? 'Instant' : `${ms / 1000}s`}{ms === 1000 ? ' (default)' : ''}</option>)}
             </select>
           </label>
+          {room.mode === 'extended' && (
+            <label className="flex flex-col gap-1">
+              <span className="text-ink2">Special Building Phase</span>
+              <select disabled={!isHost} value={st.specialBuildPhase ? 'yes' : 'no'} onChange={(e) => store.updateSettings({ specialBuildPhase: e.target.value === 'yes' })} className="rounded-md border border-hair bg-raised px-2 py-1.5 disabled:opacity-60">
+                <option value="yes">Yes: build-only turns after each turn</option>
+                <option value="no">No: normal Catan turns</option>
+              </select>
+            </label>
+          )}
           <label className="flex flex-col gap-1">
             <span className="text-ink2">If a player disconnects mid-game</span>
             <select disabled={!isHost} value={st.botFillOnDisconnect ? 'fill' : 'wait'} onChange={(e) => store.updateSettings({ botFillOnDisconnect: e.target.value === 'fill' })} className="rounded-md border border-hair bg-raised px-2 py-1.5 disabled:opacity-60">

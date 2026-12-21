@@ -5,6 +5,7 @@ import {
   type BotAgent,
   type BotKind,
   type GameState,
+  type RatingChange,
   type PlayerId,
   analyzeMistakes,
   buildAwards,
@@ -22,6 +23,7 @@ import {
 } from '@hex/shared';
 import { canonicalizeAction } from './actions';
 import { DEFAULT_TURN_LIMITS, LIMITS, type RoomSettings, type TurnLimits } from './config';
+import type { FinishedGame } from './accounts/db';
 import type { DeadlineKind, DeadlineView, GameOverPayload, GameResults, GameStatePayload, RoomStatus, RoomView, SeatConfig, SeatView } from './protocol';
 import { newToken, reseedForAction, secureSeed, secureShuffle, tokensEqual } from './secure';
 
@@ -37,6 +39,9 @@ export interface Seat {
   kind: 'open' | 'human' | 'bot';
   botKind: BotKind | null;
   name: string;
+  /** Signed-in account sitting here (kept if a bot takes over, so the result still counts). */
+  userId: string | null;
+  rating: number | null;
   /** Secret reconnect token. Only ever sent to the seat's own owner, once, in an ack. */
   token: string | null;
   socketId: string | null;
@@ -61,12 +66,19 @@ export class Room {
   /** PRNG seeds the server injected before random actions, kept for audit/replay. */
   readonly rngAudit: { seq: number; seed: number }[] = [];
   lastActivity = Date.now();
+  startedAt = 0;
+  /** Set by the manager when accounts are on: saves the game and returns rating changes. */
+  hooks: { finished?: (g: FinishedGame) => { gameId: string; ratings: Record<string, RatingChange> } | null } = {};
+  private saved: { gameId: string; ratings: Record<string, RatingChange> } | null = null;
   /** Set if a bot could not produce a legal move; the game is stuck and the room should be inspected. */
   stalled: string | null = null;
   /** Per-human time limits; the server acts for a human who runs out of time. */
   limits: TurnLimits = { ...DEFAULT_TURN_LIMITS };
+  /** Seat order is lobby order; turn order is shuffled when the game starts (the host is not always first). */
+  randomTurnOrder = true;
 
-  private deadline: { key: string; kind: DeadlineKind; playerIds: PlayerId[]; at: number; ms: number; timer: ReturnType<typeof setTimeout> } | null = null;
+  /** Active clocks by key: at most one for setup, plus one per open deal waiting on a human. */
+  private deadlines = new Map<string, { key: string; kind: DeadlineKind; tradeId?: number; playerIds: PlayerId[]; at: number; ms: number; timer: ReturnType<typeof setTimeout> }>();
 
   private botTimer: ReturnType<typeof setTimeout> | null = null;
   private destroyed = false;
@@ -86,6 +98,8 @@ export class Room {
       kind: 'open',
       botKind: null,
       name: 'Open',
+      userId: null,
+      rating: null,
       token: null,
       socketId: null,
       connected: false,
@@ -112,6 +126,8 @@ export class Room {
           name: s.name,
           kind: s.kind,
           botKind: s.botKind,
+          userId: s.userId,
+          rating: s.rating,
           connected: s.kind === 'bot' || s.connected,
           botFilled: s.botFilled,
         }),
@@ -142,7 +158,7 @@ export class Room {
       seq: state.actionLog.length,
       view: publicViewFor(state, seat.playerId, { includeBoard }),
       entry: entry ? redactLogEntry(entry, seat.playerId, state.phase === 'gameOver') : null,
-      deadline: this.deadlineView(),
+      ...this.deadlineViews(),
     };
   }
 
@@ -157,20 +173,27 @@ export class Room {
 
   private sendOver(seat: Seat): void {
     if (!this.results || !this.state) return;
-    const payload: GameOverPayload = { ...this.results, view: publicViewFor(this.state, seat.playerId, { includeBoard: false }) };
+    const payload: GameOverPayload = {
+      ...this.results,
+      view: publicViewFor(this.state, seat.playerId, { includeBoard: false }),
+      ...(this.saved ? { ratings: this.saved.ratings, gameId: this.saved.gameId } : {}),
+    };
     this.sendTo(seat, 'game:over', payload);
   }
 
   // ---------------------------------------------------------------- lobby
 
-  join(name: string): Result<{ seat: number; token: string }> {
+  join(name: string, account?: { id: string; rating: number }): Result<{ seat: number; token: string }> {
     if (this.status !== 'lobby') return fail('game already started');
+    if (account && this.seats.some((s) => s.userId === account.id)) return fail('you are already in this room');
     const seat = this.seats.find((s) => s.kind === 'open');
     if (!seat) return fail('room is full');
     seat.kind = 'human';
     seat.botKind = null;
     seat.bot = null;
     seat.name = name;
+    seat.userId = account?.id ?? null;
+    seat.rating = account?.rating ?? null;
     seat.token = newToken();
     this.touch();
     return { ok: true, seat: seat.index, token: seat.token };
@@ -194,6 +217,8 @@ export class Room {
       seat.kind = 'open';
       seat.botKind = null;
       seat.name = 'Open';
+      seat.userId = null;
+      seat.rating = null;
       return true;
     }
     if (config === 'bot-easy' || config === 'bot-medium') {
@@ -233,6 +258,11 @@ export class Room {
       if (p.fillBotKind !== 'easy' && p.fillBotKind !== 'medium') return fail('fillBotKind must be "easy" or "medium"');
       next.fillBotKind = p.fillBotKind;
     }
+    if (p.specialBuildPhase !== undefined) {
+      if (typeof p.specialBuildPhase !== 'boolean') return fail('specialBuildPhase must be a boolean');
+      if (this.status !== 'lobby') return fail('the Special Building Phase cannot be changed once the game has started');
+      next.specialBuildPhase = p.specialBuildPhase;
+    }
     this.settings = next;
     this.touch();
     this.reconcileFill();
@@ -248,13 +278,15 @@ export class Room {
     if (absent) return fail(`waiting for ${absent.name} to reconnect`);
 
     // The seed (and therefore the board) comes from the server's CSPRNG; clients never supply one.
-    let state = createGame({ players: this.seats.map((s) => ({ id: s.playerId, name: s.name })), seed: secureSeed() });
+    const turnOrder = this.randomTurnOrder ? secureShuffle(this.seats) : this.seats;
+    let state = createGame({ players: turnOrder.map((s) => ({ id: s.playerId, name: s.name })), seed: secureSeed(), specialBuildPhase: this.settings.specialBuildPhase });
     // Re-shuffle the development deck with full-entropy draws: the engine's 32-bit seed could
     // otherwise be recovered from the visible board and used to read the deck order.
     state = { ...state, devDeck: secureShuffle(state.devDeck), rng: secureSeed() };
     this.state = state;
     for (const s of this.seats) if (s.kind === 'bot') s.bot = createBot(s.botKind!, secureSeed());
     this.status = 'playing';
+    this.startedAt = Date.now();
     this.touch();
     this.syncDeadline();
     this.broadcastRoom();
@@ -323,6 +355,8 @@ export class Room {
     if (this.status === 'lobby') {
       seat.kind = 'open';
       seat.name = 'Open';
+      seat.userId = null;
+      seat.rating = null;
       seat.token = null;
       seat.socketId = null;
       seat.connected = false;
@@ -445,8 +479,40 @@ export class Room {
       console.error(`[room ${this.code}] analytics failed`, e);
       this.results = { winner: state.winner, turns: state.turn, scorecards: [], mistakes: {}, stats: { rolls: 0, diceCounts: Array(13).fill(0), diceExpected: Array(13).fill(0), players: [] }, awards: [], replay: buildReplay(state) };
     }
+    this.saveGame(state);
     this.broadcastRoom();
     for (const s of this.seats) if (s.kind === 'human') this.sendOver(s);
+  }
+
+  /** Stores the finished game and applies ratings. A storage failure must never break the game. */
+  private saveGame(state: GameState): void {
+    const results = this.results;
+    if (!this.hooks.finished || !results || results.scorecards.length === 0) return;
+    try {
+      this.saved = this.hooks.finished({
+        roomCode: this.code,
+        mode: this.mode,
+        startedAt: this.startedAt,
+        endedAt: Date.now(),
+        turns: results.turns,
+        winner: results.winner,
+        seats: this.seats.map((s) => ({ playerId: s.playerId, seat: s.index, userId: s.userId, name: s.name, botKind: s.kind === 'bot' ? s.botKind : null })),
+        scorecards: results.scorecards,
+        mistakes: results.mistakes,
+        stats: results.stats,
+        archive: (ratings, gameId) => ({
+          id: gameId,
+          roomCode: this.code,
+          mode: this.mode,
+          playedAt: Date.now(),
+          over: { ...results, view: publicViewFor(state, null, { includeBoard: false }), ratings, gameId },
+          board: state.board,
+          accounts: Object.fromEntries(this.seats.map((s) => [s.playerId, s.userId])),
+        }),
+      });
+    } catch (e) {
+      console.error(`[room ${this.code}] could not save the game`, e);
+    }
   }
 
   // ------------------------------------------------------------ time limits
@@ -456,66 +522,84 @@ export class Room {
     return seat && seat.kind === 'human' && !seat.bot ? seat : null;
   }
 
-  /** Who (if anyone) the server is currently waiting on a human for, and for how long. */
-  private wantedDeadline(): { key: string; kind: DeadlineKind; playerIds: PlayerId[]; ms: number } | null {
+  /** Every clock that should be running now: the setup placement, and one per open deal waiting on a human. */
+  private wantedDeadlines(): { key: string; kind: DeadlineKind; tradeId?: number; playerIds: PlayerId[]; ms: number }[] {
     const s = this.state;
-    if (!s || this.status !== 'playing') return null;
+    if (!s || this.status !== 'playing') return [];
     if (s.phase === 'setup' && s.setup) {
       const pid = pendingActors(s)[0];
-      if (!pid || !this.humanSeat(pid)) return null;
+      if (!pid || !this.humanSeat(pid)) return [];
       const settlement = s.setup.step === 'settlement';
       const ms = settlement ? this.limits.setupSettlementMs : this.limits.setupRoadMs;
-      return ms > 0 ? { key: `setup:${s.actionLog.length}`, kind: settlement ? 'setupSettlement' : 'setupRoad', playerIds: [pid], ms } : null;
+      return ms > 0 ? [{ key: `setup:${s.actionLog.length}`, kind: settlement ? 'setupSettlement' : 'setupRoad', playerIds: [pid], ms }] : [];
     }
-    const t = s.pendingTrade;
-    if (s.phase === 'main' && t) {
-      // A counter-offer waits on the turn player; an ordinary offer on whoever has not answered yet.
-      const waiting = t.counterBy ? [t.from] : t.to.filter((id) => t.responses[id] === 'pending');
-      const humans = waiting.filter((id) => this.humanSeat(id));
-      return humans.length > 0 && this.limits.tradeMs > 0 ? { key: `trade:${t.id}`, kind: 'trade', playerIds: humans, ms: this.limits.tradeMs } : null;
+    const out: { key: string; kind: DeadlineKind; tradeId?: number; playerIds: PlayerId[]; ms: number }[] = [];
+    if (s.phase === 'main' && this.limits.tradeMs > 0) {
+      for (const t of s.trades) {
+        // A counter-offer waits on the turn player; an ordinary offer on whoever has not answered yet.
+        const waiting = t.counterBy ? [t.from] : t.to.filter((id) => t.responses[id] === 'pending');
+        const humans = waiting.filter((id) => this.humanSeat(id));
+        if (humans.length > 0) out.push({ key: `trade:${t.id}`, kind: 'trade', tradeId: t.id, playerIds: humans, ms: this.limits.tradeMs });
+      }
     }
-    return null;
+    return out;
   }
 
-  /** Arms, keeps or clears the single deadline timer so it matches the current state. */
+  /** Arms, keeps or clears the timers so they match the current state. A deal's clock starts when it opens and is never reset. */
   private syncDeadline(): void {
-    const want = this.wantedDeadline();
-    if (!want) return this.clearDeadline();
-    if (this.deadline?.key === want.key) {
-      this.deadline.playerIds = want.playerIds; // same clock, fewer people left on it
-      return;
+    const wanted = this.wantedDeadlines();
+    const keys = new Set(wanted.map((w) => w.key));
+    for (const [key, d] of this.deadlines) {
+      if (keys.has(key)) continue;
+      clearTimeout(d.timer);
+      this.deadlines.delete(key);
     }
-    this.clearDeadline();
-    const timer = setTimeout(() => this.onDeadline(want.key), want.ms);
-    timer.unref?.();
-    this.deadline = { ...want, at: Date.now() + want.ms, timer };
+    for (const w of wanted) {
+      const existing = this.deadlines.get(w.key);
+      if (existing) {
+        existing.playerIds = w.playerIds; // same clock, fewer people left on it
+        continue;
+      }
+      const timer = setTimeout(() => this.onDeadline(w.key), w.ms);
+      timer.unref?.();
+      this.deadlines.set(w.key, { ...w, at: Date.now() + w.ms, timer });
+    }
   }
 
   private clearDeadline(): void {
-    if (this.deadline) clearTimeout(this.deadline.timer);
-    this.deadline = null;
+    for (const d of this.deadlines.values()) clearTimeout(d.timer);
+    this.deadlines.clear();
   }
 
-  private deadlineView(): DeadlineView | null {
-    const d = this.deadline;
-    return d ? { kind: d.kind, playerIds: [...d.playerIds], remainingMs: Math.max(0, d.at - Date.now()), totalMs: d.ms } : null;
+  private deadlineViews(): { deadline: DeadlineView | null; tradeDeadlines: DeadlineView[] } {
+    const now = Date.now();
+    const view = (d: { kind: DeadlineKind; tradeId?: number; playerIds: PlayerId[]; at: number; ms: number }): DeadlineView => ({
+      kind: d.kind,
+      ...(d.tradeId !== undefined ? { tradeId: d.tradeId } : {}),
+      playerIds: [...d.playerIds],
+      remainingMs: Math.max(0, d.at - now),
+      totalMs: d.ms,
+    });
+    const all = [...this.deadlines.values()];
+    const setup = all.find((d) => d.kind !== 'trade');
+    return { deadline: setup ? view(setup) : null, tradeDeadlines: all.filter((d) => d.kind === 'trade').map(view) };
   }
 
   /** Time ran out: place for a stalling setup player, decline for a stalling trade responder. */
   private onDeadline(key: string): void {
-    const d = this.deadline;
-    if (!d || d.key !== key || this.destroyed || this.status !== 'playing' || !this.state) return;
-    this.deadline = null;
+    const d = this.deadlines.get(key);
+    if (!d || this.destroyed || this.status !== 'playing' || !this.state) return;
+    this.deadlines.delete(key);
     if (d.kind === 'trade') {
-      const t = this.state.pendingTrade;
+      const t = this.state.trades.find((x) => x.id === d.tradeId);
       if (!t) return;
       if (t.counterBy) {
         this.applyAction({ type: 'CANCEL_TRADE', playerId: t.from, tradeId: t.id });
         return;
       }
       for (const pid of d.playerIds) {
-        const cur = this.state.pendingTrade;
-        if (!cur || cur.id !== t.id || cur.responses[pid] !== 'pending') continue;
+        const cur = this.state?.trades.find((x) => x.id === t.id);
+        if (!cur || cur.responses[pid] !== 'pending') continue;
         this.applyAction({ type: 'REJECT_TRADE', playerId: pid, tradeId: t.id });
       }
       return;

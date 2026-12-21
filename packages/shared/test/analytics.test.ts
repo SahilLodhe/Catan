@@ -156,7 +156,7 @@ describe('analyzeMistakes', () => {
     s = setHand(s, 'p1', { brick: 1 });
     s = setHand(s, 'p2', { ore: 1 });
     s = applyAction(s, { type: 'OFFER_TRADE', playerId: 'p1', give: { brick: 1 } as never, get: { ore: 1 } as never, to: ['p2'] });
-    const id = s.pendingTrade!.id;
+    const id = s.trades[0].id;
     s = applyAction(s, { type: 'ACCEPT_TRADE', playerId: 'p2', tradeId: id });
     s = applyAction(s, { type: 'CONFIRM_TRADE', playerId: 'p1', tradeId: id, withPlayer: 'p2' });
     const m = mistakesOf(s, 'p1', 'trade_with_leader');
@@ -226,7 +226,7 @@ describe('analyzeMistakes', () => {
 
     s = base();
     s = applyAction(s, { type: 'OFFER_TRADE', playerId: 'p1', give: { ore: 1 } as never, get: { wool: 1 } as never, to: ['p2'] });
-    s = applyAction(s, { type: 'REJECT_TRADE', playerId: 'p2', tradeId: s.pendingTrade!.id });
+    s = applyAction(s, { type: 'REJECT_TRADE', playerId: 'p2', tradeId: s.trades[0].id });
     s = applyAction(s, { type: 'BANK_TRADE', playerId: 'p1', give: 'ore', receive: 'wool' });
     expect(mistakesOf(s, 'p1', 'bank_trade_4to1')).toHaveLength(0);
   });

@@ -101,16 +101,24 @@ export interface SetupState {
   lastSettlement: VertexId | null;
 }
 
+export type TradeResponse = 'pending' | 'accepted' | 'rejected' | 'countered';
+
+/** One open deal. An offer and the counter-offers made to it share a `threadId`. */
 export interface PendingTrade {
   id: number;
+  /** The first offer's id: equal to `id` for an offer, and the id of the offer it answers for a counter. */
+  threadId: number;
   from: PlayerId;
   to: PlayerId[];
   give: ResourceCounts;
   get: ResourceCounts;
-  responses: Record<PlayerId, 'pending' | 'accepted' | 'rejected'>;
-  /** Set when this offer is a recipient's counter-proposal: `from` is still the turn player, who now decides. */
+  responses: Record<PlayerId, TradeResponse>;
+  /** Set when this deal is a recipient's counter-proposal: `from` is still the turn player, who now decides. */
   counterBy?: PlayerId;
 }
+
+/** Most separate offers (counters not counted) the turn player may have open at once. */
+export const MAX_OPEN_OFFERS = 4;
 
 export interface SpecialBuildState {
   queue: PlayerId[];
@@ -175,8 +183,11 @@ export interface GameState {
   stealCandidates: PlayerId[];
   freeRoads: number;
   devCardPlayedThisTurn: boolean;
-  pendingTrade: PendingTrade | null;
+  /** Every deal currently open, oldest first. Empty outside the turn player's trading. */
+  trades: PendingTrade[];
   tradeSeq: number;
+  /** 5-6 player games only: does each turn end with a Special Building Phase? Chosen when the room is made. */
+  specialBuildEnabled: boolean;
   specialBuild: SpecialBuildState | null;
   longestRoad: { holder: PlayerId | null; lengths: Record<PlayerId, number> };
   largestArmy: { holder: PlayerId | null };

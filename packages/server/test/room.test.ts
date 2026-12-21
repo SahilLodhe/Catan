@@ -310,6 +310,63 @@ describe('bot runner', () => {
     expect(room.settings.botDelayMs).toBe(1000);
   });
 
+  it('lets the host choose the Special Building Phase in the lobby, defaulting to on, and locks it once the game starts', () => {
+    const h = harness();
+    const { room } = track(newRoom(h, 5, ['bot-easy', 'bot-easy', 'bot-easy', 'bot-easy']));
+    expect(room.settings.specialBuildPhase).toBe(true);
+    expect(room.updateSettings(0, { specialBuildPhase: 'no' }).ok).toBe(false);
+    expect(room.updateSettings(0, { specialBuildPhase: false })).toEqual({ ok: true });
+    expect(room.roomView().settings.specialBuildPhase).toBe(false);
+    room.start(0);
+    expect(room.state!.specialBuildEnabled).toBe(false);
+    expect(room.updateSettings(0, { specialBuildPhase: true })).toMatchObject({ ok: false });
+    expect(room.state!.specialBuildEnabled).toBe(false);
+
+    const { room: on } = track(newRoom(h, 6, ['bot-easy', 'bot-easy', 'bot-easy', 'bot-easy', 'bot-easy']));
+    on.start(0);
+    expect(on.state!.specialBuildEnabled).toBe(true);
+    // Chosen when the room is made, too.
+    const { room: made } = track(newRoom(h, 5, ['bot-easy', 'bot-easy', 'bot-easy', 'bot-easy'], { specialBuildPhase: false }));
+    expect(made.settings.specialBuildPhase).toBe(false);
+  });
+
+  it('shuffles the turn order when a game starts: any seat can go first and everyone still plays once per round', () => {
+    const firsts = new Set<string>();
+    let sawNonLobbyOrder = false;
+    for (let i = 0; i < 60; i++) {
+      const h = harness({ randomTurnOrder: true });
+      const { room } = track(newRoom(h, 4, ['bot-easy', 'bot-easy', 'bot-easy']));
+      room.start(0);
+      const order = room.state!.players.map((p) => p.id);
+      expect([...order].sort()).toEqual(['p1', 'p2', 'p3', 'p4']); // everyone is in, exactly once
+      firsts.add(order[0]);
+      if (order.join() !== 'p1,p2,p3,p4') sawNonLobbyOrder = true;
+      expect(room.state!.players.map((p) => p.name)).toEqual(order.map((id) => room.seats.find((s) => s.playerId === id)!.name));
+      expect(room.seats.map((s) => s.playerId)).toEqual(['p1', 'p2', 'p3', 'p4']); // the lobby order itself is untouched
+    }
+    expect(firsts.size).toBeGreaterThanOrEqual(3); // the host (p1) is not always first
+    expect(sawNonLobbyOrder).toBe(true);
+  });
+
+  it('keeps the lobby order when shuffling is off (used by tests)', () => {
+    const h = harness();
+    const { room } = track(newRoom(h, 4, ['bot-easy', 'bot-easy', 'bot-easy']));
+    room.start(0);
+    expect(room.state!.players.map((p) => p.id)).toEqual(['p1', 'p2', 'p3', 'p4']);
+    expect(loadConfig({}).randomTurnOrder).toBe(true);
+    expect(loadConfig({ RANDOM_TURN_ORDER: 'false' }).randomTurnOrder).toBe(false);
+  });
+
+  it('plays a shuffled game with a human in a later seat through to the end', async () => {
+    const h = harness({ randomTurnOrder: true, botFillOnDisconnect: true, disconnectGraceMs: 0 });
+    const { room } = track(newRoom(h, 3, ['bot-medium', 'bot-medium']));
+    room.start(0);
+    room.detach('s0'); // a bot plays the human's seat wherever the shuffle put it
+    await waitFor(() => room.status === 'finished', 60_000, 'shuffled game to finish');
+    expect(room.stalled).toBeNull();
+    expect(room.results!.scorecards.map((c) => c.playerId).sort()).toEqual(['p1', 'p2', 'p3']);
+  }, 70_000);
+
   it('waits the configured delay before every bot action', async () => {
     const h = harness();
     const { room } = track(newRoom(h, 3, ['bot-easy', 'bot-easy'], { botDelayMs: 80 }));
@@ -496,10 +553,54 @@ describe('time limits', () => {
     const { room } = await tradeRoom({ tradeMs: 120 });
     const offer = { type: 'OFFER_TRADE', playerId: 'p1', give: { brick: 1, lumber: 0, wool: 0, grain: 0, ore: 0 }, get: { brick: 0, lumber: 0, wool: 0, grain: 0, ore: 1 }, to: ['p3'] };
     expect(room.handleAction(0, offer)).toEqual({ ok: true });
-    expect(room.state!.pendingTrade).not.toBeNull();
-    await waitFor(() => room.state!.pendingTrade === null, 3000, 'trade to expire');
+    expect(room.state!.trades).toHaveLength(1);
+    await waitFor(() => room.state!.trades.length === 0, 3000, 'trade to expire');
     expect(room.state!.actionLog.at(-1)!.action).toMatchObject({ type: 'REJECT_TRADE', playerId: 'p3' });
   });
+
+  const rcOf = (o: Record<string, number>) => ({ brick: 0, lumber: 0, wool: 0, grain: 0, ore: 0, ...o });
+  const offerTo = (room: Room, give: Record<string, number>, get: Record<string, number>) =>
+    room.handleAction(0, { type: 'OFFER_TRADE', playerId: 'p1', give: rcOf(give), get: rcOf(get), to: ['p3'] });
+  const clocks = (room: Room, seat = 2) => ((room as any).statePayload(room.seats[seat], null, false).tradeDeadlines as { tradeId: number; totalMs: number; remainingMs: number; playerIds: string[] }[]);
+
+  it('runs a separate clock for each open deal, started when that deal opened', async () => {
+    const { room } = await tradeRoom({ tradeMs: 500 });
+    expect(offerTo(room, { brick: 1 }, { ore: 1 })).toEqual({ ok: true });
+    await sleep(300);
+    expect(offerTo(room, { brick: 2 }, { ore: 2 })).toEqual({ ok: true });
+    const both = clocks(room);
+    expect(both.map((c) => c.tradeId)).toEqual([1, 2]);
+    expect(both.every((c) => c.totalMs === 500 && c.playerIds[0] === 'p3')).toBe(true);
+    expect(both[0].remainingMs).toBeLessThan(both[1].remainingMs - 150); // the first deal started 300ms earlier
+
+    // The first deal times out on its own; the second is untouched and keeps its own clock.
+    await waitFor(() => room.state!.trades.length === 1, 3000, 'first deal to expire');
+    expect(room.state!.trades[0].id).toBe(2);
+    expect(clocks(room).map((c) => c.tradeId)).toEqual([2]);
+    await waitFor(() => room.state!.trades.length === 0, 3000, 'second deal to expire');
+  });
+
+  it('answering one deal stops only that deal\'s clock', async () => {
+    const { room, guestSeat } = await tradeRoom({ tradeMs: 5000 });
+    offerTo(room, { brick: 1 }, { ore: 1 });
+    offerTo(room, { brick: 2 }, { ore: 2 });
+    expect(room.handleAction(guestSeat, { type: 'REJECT_TRADE', playerId: 'p3', tradeId: 1 })).toEqual({ ok: true });
+    expect(clocks(room).map((c) => c.tradeId)).toEqual([2]);
+    expect(room.state!.trades.map((t) => t.id)).toEqual([2]);
+  });
+
+  it('a counter-offer gets its own fresh clock while the original keeps running for the others', async () => {
+    const { room, guestSeat } = await tradeRoom({ tradeMs: 5000 });
+    room.handleAction(0, { type: 'OFFER_TRADE', playerId: 'p1', give: rcOf({ brick: 1 }), get: rcOf({ ore: 1 }), to: ['p2', 'p3'] });
+    expect(room.handleAction(guestSeat, { type: 'COUNTER_TRADE', playerId: 'p3', tradeId: 1, give: rcOf({ brick: 2 }), get: rcOf({ ore: 2 }) })).toEqual({ ok: true });
+    const [t1, t2] = room.state!.trades;
+    expect(t1).toMatchObject({ id: 1, threadId: 1 });
+    expect(t2).toMatchObject({ id: 2, threadId: 1, counterBy: 'p3' });
+    // The counter waits on the (human) turn player; the offer still waits on the bot p2, who is not on the clock.
+    const views = clocks(room, 0);
+    expect(views.map((c) => [c.tradeId, c.playerIds])).toEqual([[2, ['p1']]]);
+  });
+
 });
 
 describe('counter-offers', () => {
@@ -532,7 +633,7 @@ describe('counter-offers', () => {
     })();
     const rc = (o: Record<string, number>) => ({ brick: 0, lumber: 0, wool: 0, grain: 0, ore: 0, ...o });
     t.room.handleAction(0, { type: 'OFFER_TRADE', playerId: 'p1', give: rc({ brick: 1 }), get: rc({ ore: 1 }), to: ['p3'] });
-    return { ...t, rc, tradeId: t.room.state!.pendingTrade!.id };
+    return { ...t, rc, tradeId: t.room.state!.trades[0].id };
   }
 
   it('lets a recipient replace the offer with different terms, which the turn player then confirms', async () => {
@@ -540,8 +641,9 @@ describe('counter-offers', () => {
     // Guest asks for both ore in return for the one brick... from p1's view: p1 gives 2 brick, gets 2 ore.
     const r = room.handleAction(guestSeat, { type: 'COUNTER_TRADE', playerId: 'p3', tradeId, give: rc({ brick: 2 }), get: rc({ ore: 2 }) });
     expect(r).toEqual({ ok: true });
-    const t = room.state!.pendingTrade!;
-    expect(t).toMatchObject({ from: 'p1', to: ['p3'], counterBy: 'p3', give: rc({ brick: 2 }), get: rc({ ore: 2 }) });
+    const t = room.state!.trades.find((x) => x.counterBy)!;
+    expect(room.state!.trades).toHaveLength(1); // the offer had only p3 to answer it, so it closes with the counter
+    expect(t).toMatchObject({ threadId: tradeId, from: 'p1', to: ['p3'], counterBy: 'p3', give: rc({ brick: 2 }), get: rc({ ore: 2 }) });
     expect(t.id).toBeGreaterThan(tradeId);
     expect(t.responses).toEqual({ p3: 'accepted' });
 
@@ -561,7 +663,7 @@ describe('counter-offers', () => {
     expect(room.handleAction(guestSeat, counter('p3', { give: rc({ ore: 1 }), get: rc({ ore: 1 }) })).ok).toBe(false);
     expect(room.handleAction(0, counter('p1', { give: rc({ brick: 1 }), get: rc({ ore: 1 }) })).ok).toBe(false); // the offerer
     expect(room.handleAction(guestSeat, counter('p3', { give: rc({ brick: 1 }), get: rc({ ore: 2 }) })).ok).toBe(true);
-    const t2 = room.state!.pendingTrade!;
+    const t2 = room.state!.trades.find((x) => x.counterBy)!;
     expect(room.handleAction(guestSeat, { type: 'COUNTER_TRADE', playerId: 'p3', tradeId: t2.id, give: rc({ brick: 1 }), get: rc({ ore: 1 }) }).ok).toBe(false); // no counter-counters
   });
 
@@ -569,7 +671,7 @@ describe('counter-offers', () => {
     const { room, rc, tradeId, guestSeat } = await offerRoom();
     room.limits = { setupSettlementMs: 0, setupRoadMs: 0, tradeMs: 120 };
     room.handleAction(guestSeat, { type: 'COUNTER_TRADE', playerId: 'p3', tradeId, give: rc({ brick: 1 }), get: rc({ ore: 2 }) });
-    await waitFor(() => room.state!.pendingTrade === null, 3000, 'counter to expire');
+    await waitFor(() => room.state!.trades.length === 0, 3000, 'counter to expire');
     expect(room.state!.actionLog.at(-1)!.action).toMatchObject({ type: 'CANCEL_TRADE', playerId: 'p1' });
   });
 });

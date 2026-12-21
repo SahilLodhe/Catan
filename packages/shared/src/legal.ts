@@ -8,7 +8,7 @@ import {
   tradeRatio,
   vertexSatisfiesDistance,
 } from './rules';
-import type { Action, GameState, PlayerId, PlayerState, Resource, ResourceCounts } from './types';
+import { type Action, type GameState, MAX_OPEN_OFFERS, type PendingTrade, type PlayerId, type PlayerState, type Resource, type ResourceCounts } from './types';
 
 const ACTION_TYPES = new Set<Action['type']>([
   'PLACE_SETTLEMENT', 'PLACE_ROAD', 'ROLL_DICE', 'DISCARD', 'MOVE_ROBBER', 'STEAL',
@@ -39,14 +39,16 @@ function playableDev(s: GameState, p: PlayerState, type: string): boolean {
 function mainTurnGate(s: GameState, pid: PlayerId): string | null {
   if (s.phase !== 'main') return 'not in main phase';
   if (activePlayerId(s) !== pid) return 'not your turn';
-  if (s.pendingTrade) return 'resolve pending trade first';
+  if (s.trades.length > 0) return 'resolve open trades first';
   return null;
 }
+
+const findTrade = (s: GameState, id: unknown): PendingTrade | undefined => s.trades.find((t) => t.id === id);
 
 function devPlayGate(s: GameState, p: PlayerState, type: string): string | null {
   if (s.phase !== 'roll' && s.phase !== 'main') return 'cannot play development cards now';
   if (activePlayerId(s) !== p.id) return 'not your turn';
-  if (s.pendingTrade) return 'resolve pending trade first';
+  if (s.trades.length > 0) return 'resolve open trades first';
   if (s.devCardPlayedThisTurn) return 'already played a development card this turn';
   if (!playableDev(s, p, type)) return `no playable ${type} card`;
   return null;
@@ -176,8 +178,9 @@ export function validateAction(s: GameState, a: Action): string | null {
       return s.bank[a.receive] > 0 ? null : 'bank is out of that resource';
     }
     case 'OFFER_TRADE': {
-      const g = mainTurnGate(s, pid);
-      if (g) return g;
+      if (s.phase !== 'main') return 'not in main phase';
+      if (activePlayerId(s) !== pid) return 'not your turn';
+      if (s.trades.filter((t) => !t.counterBy).length >= MAX_OPEN_OFFERS) return `at most ${MAX_OPEN_OFFERS} offers can be open at once`;
       const give = parseResourceCounts(a.give);
       const get = parseResourceCounts(a.get);
       if (!give || !get) return 'malformed resources';
@@ -189,14 +192,19 @@ export function validateAction(s: GameState, a: Action): string | null {
         if (new Set(a.to).size !== a.to.length) return 'duplicate recipients';
         if (!a.to.every((t) => isStr(t) && t !== pid && getPlayer(s, t))) return 'invalid trade recipients';
       }
+      const to = a.to ?? s.players.filter((pl) => pl.id !== pid).map((pl) => pl.id);
+      const same = (x: ResourceCounts, y: ResourceCounts): boolean => RESOURCES.every((r) => x[r] === y[r]);
+      const dup = s.trades.some((t) => !t.counterBy && same(t.give, give) && same(t.get, get) && t.to.length === to.length && to.every((id) => t.to.includes(id)));
+      if (dup) return 'you already have this exact offer open';
       return null;
     }
     case 'ACCEPT_TRADE':
     case 'REJECT_TRADE': {
       if (s.phase !== 'main') return 'not in main phase';
-      const t = s.pendingTrade;
-      if (!t || t.id !== a.tradeId) return 'no such trade';
+      const t = findTrade(s, a.tradeId);
+      if (!t) return 'no such trade';
       if (!t.to.includes(pid)) return 'trade not offered to you';
+      if (t.responses[pid] === 'countered') return 'you countered this offer';
       const want = a.type === 'ACCEPT_TRADE' ? 'accepted' : 'rejected';
       if (t.responses[pid] === want) return `already ${want}`;
       if (a.type === 'ACCEPT_TRADE' && !hasResources(p.resources, t.get)) return 'insufficient resources';
@@ -205,8 +213,8 @@ export function validateAction(s: GameState, a: Action): string | null {
     case 'COUNTER_TRADE': {
       // `give`/`get` are from the turn player's point of view, like OFFER_TRADE.
       if (s.phase !== 'main') return 'not in main phase';
-      const t = s.pendingTrade;
-      if (!t || t.id !== a.tradeId) return 'no such trade';
+      const t = findTrade(s, a.tradeId);
+      if (!t) return 'no such trade';
       if (!t.to.includes(pid) || t.counterBy) return 'cannot counter this trade';
       if (t.responses[pid] !== 'pending') return 'you already responded to this trade';
       const give = parseResourceCounts(a.give);
@@ -219,8 +227,8 @@ export function validateAction(s: GameState, a: Action): string | null {
     }
     case 'CONFIRM_TRADE': {
       if (s.phase !== 'main') return 'not in main phase';
-      const t = s.pendingTrade;
-      if (!t || t.id !== a.tradeId || t.from !== pid) return 'no such trade';
+      const t = findTrade(s, a.tradeId);
+      if (!t || t.from !== pid) return 'no such trade';
       if (!isStr(a.withPlayer) || t.responses[a.withPlayer] !== 'accepted') return 'that player has not accepted';
       const other = getPlayer(s, a.withPlayer);
       if (!other || !hasResources(other.resources, t.get) || !hasResources(p.resources, t.give)) {
@@ -230,8 +238,8 @@ export function validateAction(s: GameState, a: Action): string | null {
     }
     case 'CANCEL_TRADE': {
       if (s.phase !== 'main') return 'not in main phase';
-      const t = s.pendingTrade;
-      return t && t.id === a.tradeId && t.from === pid ? null : 'no such trade';
+      const t = findTrade(s, a.tradeId);
+      return t && t.from === pid ? null : 'no such trade';
     }
     case 'END_TURN':
       return mainTurnGate(s, pid);
@@ -336,17 +344,20 @@ export function getLegalMoves(s: GameState, playerId: PlayerId): Action[] {
       c.push({ type: 'END_SPECIAL_BUILD', playerId: pid });
       break;
     case 'main': {
-      const t = s.pendingTrade;
-      if (t) {
+      for (const t of s.trades) {
         if (t.from === pid) {
           for (const other of t.to) c.push({ type: 'CONFIRM_TRADE', playerId: pid, tradeId: t.id, withPlayer: other });
           c.push({ type: 'CANCEL_TRADE', playerId: pid, tradeId: t.id });
         } else if (t.to.includes(pid)) {
           c.push({ type: 'ACCEPT_TRADE', playerId: pid, tradeId: t.id }, { type: 'REJECT_TRADE', playerId: pid, tradeId: t.id });
         }
-        break;
       }
       if (!isActive) break;
+      if (s.trades.length > 0) {
+        // Further offers may be added while others are open; building, bank trades and ending the turn wait.
+        for (const g of RESOURCES) for (const r of RESOURCES) if (g !== r) c.push({ type: 'OFFER_TRADE', playerId: pid, give: one(g), get: one(r) });
+        break;
+      }
       builds();
       c.push({ type: 'BUY_DEV_CARD', playerId: pid });
       devPlays();

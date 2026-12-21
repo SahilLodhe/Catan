@@ -12,7 +12,7 @@ import {
   updateLargestArmy,
   updateLongestRoad,
 } from './rules';
-import type { Action, ActionLogEntry, GameEvent, GameState, PlayerState, Resource, ResourceCounts } from './types';
+import type { Action, ActionLogEntry, GameEvent, GameState, PendingTrade, PlayerState, Resource, ResourceCounts } from './types';
 
 export class IllegalActionError extends Error {
   constructor(public readonly action: Action, public readonly reason: string) {
@@ -89,13 +89,24 @@ function takeFromBank(d: GameState, p: PlayerState, gain: Partial<ResourceCounts
   addInto(p.resources, gain, 1);
 }
 
+function findOpenTrade(d: GameState, id: number): PendingTrade | undefined {
+  return d.trades.find((t) => t.id === id);
+}
+
+/** An offer with nobody left to answer or confirm is over; counters made to it live on as their own deals. */
+function closeIfSettled(d: GameState, t: PendingTrade, events: GameEvent[]): void {
+  if (t.to.some((id) => t.responses[id] === 'pending' || t.responses[id] === 'accepted')) return;
+  d.trades = d.trades.filter((x) => x.id !== t.id);
+  events.push({ type: 'TRADE_CLOSED', tradeId: t.id, reason: t.to.every((id) => t.responses[id] === 'rejected') ? 'all_rejected' : 'answered' });
+}
+
 function beginTurn(d: GameState, seatIndex: number, events: GameEvent[]): void {
   d.currentPlayerIndex = seatIndex;
   d.turn += 1;
   d.phase = 'roll';
   d.dice = null;
   d.devCardPlayedThisTurn = false;
-  d.pendingTrade = null;
+  d.trades = [];
   d.specialBuild = null;
   d.returnPhase = null;
   d.freeRoads = 0;
@@ -170,7 +181,7 @@ function checkVictory(d: GameState, events: GameEvent[]): void {
   if (vp >= VICTORY_POINTS_TO_WIN) {
     d.winner = p.id;
     d.phase = 'gameOver';
-    d.pendingTrade = null;
+    d.trades = [];
     events.push({ type: 'GAME_WON', playerId: p.id, victoryPoints: vp });
   }
 }
@@ -371,61 +382,68 @@ function reduce(d: GameState, a: Action, events: GameEvent[], rng: Rng): void {
     case 'OFFER_TRADE': {
       const to = a.to ?? d.players.filter((pl) => pl.id !== p.id).map((pl) => pl.id);
       d.tradeSeq += 1;
-      d.pendingTrade = {
+      d.trades.push({
         id: d.tradeSeq,
+        threadId: d.tradeSeq,
         from: p.id,
         to: [...to],
         give: parseResourceCounts(a.give)!,
         get: parseResourceCounts(a.get)!,
         responses: Object.fromEntries(to.map((id) => [id, 'pending' as const])),
-      };
+      });
       events.push({ type: 'TRADE_OFFERED', tradeId: d.tradeSeq });
       return;
     }
     case 'ACCEPT_TRADE':
     case 'REJECT_TRADE': {
-      const t = d.pendingTrade!;
+      const t = findOpenTrade(d, a.tradeId)!;
       t.responses[p.id] = a.type === 'ACCEPT_TRADE' ? 'accepted' : 'rejected';
       events.push({ type: a.type === 'ACCEPT_TRADE' ? 'TRADE_ACCEPTED' : 'TRADE_REJECTED', tradeId: t.id, playerId: p.id });
-      if (t.to.every((id) => t.responses[id] === 'rejected')) {
-        d.pendingTrade = null;
-        events.push({ type: 'TRADE_CLOSED', tradeId: t.id, reason: 'all_rejected' });
-      }
+      closeIfSettled(d, t, events);
       return;
     }
     case 'COUNTER_TRADE': {
-      // The counter replaces the open offer; the turn player (still `from`) now decides.
-      const t = d.pendingTrade!;
-      events.push({ type: 'TRADE_COUNTERED', tradeId: t.id, by: p.id });
+      // The counter becomes its own deal in the offer's thread; the offer stays open for everyone else.
+      const t = findOpenTrade(d, a.tradeId)!;
+      t.responses[p.id] = 'countered';
       d.tradeSeq += 1;
-      d.pendingTrade = {
+      events.push({ type: 'TRADE_COUNTERED', tradeId: t.id, by: p.id, counterId: d.tradeSeq });
+      d.trades.push({
         id: d.tradeSeq,
+        threadId: t.threadId,
         from: t.from,
         to: [p.id],
         give: parseResourceCounts(a.give)!,
         get: parseResourceCounts(a.get)!,
         responses: { [p.id]: 'accepted' },
         counterBy: p.id,
-      };
+      });
+      closeIfSettled(d, t, events);
       return;
     }
     case 'CONFIRM_TRADE': {
-      const t = d.pendingTrade!;
+      const t = findOpenTrade(d, a.tradeId)!;
       const other = getPlayer(d, a.withPlayer)!;
       addInto(p.resources, t.give, -1);
       addInto(other.resources, t.give, 1);
       addInto(other.resources, t.get, -1);
       addInto(p.resources, t.get, 1);
-      d.pendingTrade = null;
+      // A finished deal closes its whole thread: the offer and any counters to it.
+      for (const sibling of d.trades.filter((x) => x.threadId === t.threadId && x.id !== t.id)) {
+        events.push({ type: 'TRADE_CLOSED', tradeId: sibling.id, reason: 'thread_completed' });
+      }
+      d.trades = d.trades.filter((x) => x.threadId !== t.threadId);
       events.push({ type: 'TRADE_COMPLETED', tradeId: t.id, from: p.id, with: other.id, give: t.give, get: t.get });
       return;
     }
-    case 'CANCEL_TRADE':
-      events.push({ type: 'TRADE_CLOSED', tradeId: d.pendingTrade!.id, reason: 'cancelled' });
-      d.pendingTrade = null;
+    case 'CANCEL_TRADE': {
+      const t = findOpenTrade(d, a.tradeId)!;
+      d.trades = d.trades.filter((x) => x.id !== t.id);
+      events.push({ type: 'TRADE_CLOSED', tradeId: t.id, reason: 'cancelled' });
       return;
+    }
     case 'END_TURN': {
-      if (MODE_CONFIG[d.mode].specialBuildPhase) {
+      if (d.specialBuildEnabled) {
         const n = d.players.length;
         const queue: string[] = [];
         for (let i = 1; i < n; i++) queue.push(d.players[(d.currentPlayerIndex + i) % n].id);

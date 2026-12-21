@@ -5,3 +5,5 @@ export * from './protocol';
 export * from './room';
 export * from './secure';
 export * from './server';
+export * from './accounts/db';
+export * from './accounts/api';

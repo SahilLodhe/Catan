@@ -1,5 +1,10 @@
+import { existsSync } from 'node:fs';
 import { loadConfig } from './config';
 import { createGameServer } from './server';
+
+// Local settings (Google credentials etc.) live in packages/server/.env, which is git-ignored.
+// Real environment variables win over the file.
+if (existsSync('.env')) process.loadEnvFile('.env');
 
 const config = loadConfig();
 const server = createGameServer(config);

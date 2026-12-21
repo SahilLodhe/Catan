@@ -106,10 +106,11 @@ describe('trading', () => {
     s = setHand(s, 'p2', { ore: 1 });
     s = setHand(s, 'p3', {});
     s = applyAction(s, { type: 'OFFER_TRADE', playerId: 'p1', give: { ...{ brick: 2 } } as never, get: { ore: 1 } as never });
-    const id = s.pendingTrade!.id;
-    // Nobody has accepted yet: the proposer can only cancel.
-    expect(getLegalMoves(s, 'p1').map((a) => a.type)).toEqual(['CANCEL_TRADE']);
-    expect(validateAction(s, { type: 'END_TURN', playerId: 'p1' })).toMatch(/pending trade/);
+    const id = s.trades[0].id;
+    // Nobody has accepted yet: the proposer can cancel or add another offer, but not confirm, build or end the turn.
+    const types = new Set(getLegalMoves(s, 'p1').map((a) => a.type));
+    expect([...types].sort()).toEqual(['CANCEL_TRADE', 'OFFER_TRADE']);
+    expect(validateAction(s, { type: 'END_TURN', playerId: 'p1' })).toMatch(/open trades/);
     expect(validateAction(s, { type: 'ACCEPT_TRADE', playerId: 'p3', tradeId: id })).toMatch(/insufficient/);
     expect(validateAction(s, { type: 'CONFIRM_TRADE', playerId: 'p1', tradeId: id, withPlayer: 'p2' })).toMatch(/not accepted/);
     s = applyAction(s, { type: 'ACCEPT_TRADE', playerId: 'p2', tradeId: id });
@@ -118,12 +119,12 @@ describe('trading', () => {
     s = applyAction(s, { type: 'CONFIRM_TRADE', playerId: 'p1', tradeId: id, withPlayer: 'p2' });
     expect(s.players[0].resources).toMatchObject({ brick: 0, ore: 1 });
     expect(s.players[1].resources).toMatchObject({ brick: 2, ore: 0 });
-    expect(s.pendingTrade).toBeNull();
+    expect(s.trades).toHaveLength(0);
 
     s = applyAction(s, { type: 'OFFER_TRADE', playerId: 'p1', give: { ore: 1 } as never, get: { wool: 1 } as never });
-    s = applyAction(s, { type: 'REJECT_TRADE', playerId: 'p2', tradeId: s.pendingTrade!.id });
-    s = applyAction(s, { type: 'REJECT_TRADE', playerId: 'p3', tradeId: s.pendingTrade!.id });
-    expect(s.pendingTrade).toBeNull();
+    s = applyAction(s, { type: 'REJECT_TRADE', playerId: 'p2', tradeId: s.trades[0].id });
+    s = applyAction(s, { type: 'REJECT_TRADE', playerId: 'p3', tradeId: s.trades[0].id });
+    expect(s.trades).toHaveLength(0);
     expect(validateAction(s, { type: 'OFFER_TRADE', playerId: 'p1', give: { ore: 1 } as never, get: { ore: 1 } as never })).toMatch(/itself/);
   });
 });

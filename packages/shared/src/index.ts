@@ -16,3 +16,5 @@ export * from './mistakes';
 export * from './scorecards';
 export * from './protocol';
 export * from './postgame';
+export * from './rating';
+export * from './accounts';

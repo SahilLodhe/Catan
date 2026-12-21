@@ -1,6 +1,7 @@
 import type { BotKind } from '@hex/shared';
 import { LIMITS, type RoomSettings, type ServerConfig } from './config';
 import type { SeatConfig } from './protocol';
+import type { AccountsDb } from './accounts/db';
 import { Room, type Emit, type Result } from './room';
 import { newRoomCode } from './secure';
 
@@ -19,10 +20,17 @@ export class RoomManager {
   constructor(
     private readonly config: ServerConfig,
     private readonly emit: Emit,
+    /** When set, finished games are archived and signed-in players are rated. */
+    private readonly db: AccountsDb | null = null,
   ) {}
 
   get size(): number {
     return this.rooms.size;
+  }
+
+  /** Connects a room to the account database, if there is one. */
+  wire(room: Room): void {
+    if (this.db) room.hooks.finished = (g) => this.db!.finishGame(g);
   }
 
   get(code: unknown): Room | undefined {
@@ -38,6 +46,7 @@ export class RoomManager {
     seats: unknown,
     seatConfig: unknown,
     settings: unknown,
+    account?: { id: string; rating: number },
   ): Result<{ room: Room; seat: number; token: string }> {
     if (this.rooms.size >= this.config.maxRooms) return fail('server is full, try again later');
     if (typeof seats !== 'number' || !Number.isInteger(seats) || seats < 3 || seats > 6) return fail('seats must be an integer from 3 to 6');
@@ -52,10 +61,13 @@ export class RoomManager {
       botFillOnDisconnect: this.config.botFillOnDisconnect,
       disconnectGraceMs: this.config.disconnectGraceMs,
       fillBotKind: this.config.fillBotKind as BotKind,
+      specialBuildPhase: this.config.specialBuildPhase,
     };
     const room = new Room(code, seats, defaults, this.emit);
     room.limits = { ...this.config.turnLimits };
-    const host = room.join(cleanName(hostName, 'Host'));
+    room.randomTurnOrder = this.config.randomTurnOrder;
+    this.wire(room);
+    const host = room.join(cleanName(hostName, 'Host'), account);
     if (!host.ok) return host;
 
     const configs = (seatConfig ?? []) as unknown[];

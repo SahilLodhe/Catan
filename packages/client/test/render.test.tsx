@@ -342,12 +342,12 @@ describe('incoming trades', () => {
     s = {
       ...s, phase: 'main', returnPhase: null, currentPlayerIndex: 0,
       players: s.players.map((p) => (p.id === 'p2' ? { ...p, resources: rc(hand) } : p.id === 'p1' ? { ...p, resources: rc({ brick: 3 }) } : p)),
-      pendingTrade: { id: 7, from: 'p1', to: ['p2', 'p3'], give: rc({ brick: 1 }), get: rc({ ore: 1 }), responses: { p2: 'pending', p3: 'pending' }, ...extra },
+      trades: [{ id: 7, threadId: 7, from: 'p1', to: ['p2', 'p3'], give: rc({ brick: 1 }), get: rc({ ore: 1 }), responses: { p2: 'pending', p3: 'pending' }, ...extra }],
     };
     return s;
   }
-  const dock = (s: GameState, pid: string, deadline = null) =>
-    render(<ActionDock view={publicViewFor(s, pid)} board={s.board} me={pid} moves={getLegalMoves(s, pid)} busy={false} armed={null} setArmed={noop} onAct={noop} deadline={deadline as any} />);
+  const dock = (s: GameState, pid: string, clock: object | null = null) =>
+    render(<ActionDock view={publicViewFor(s, pid)} board={s.board} me={pid} moves={getLegalMoves(s, pid)} busy={false} armed={null} setArmed={noop} onAct={noop} tradeDeadlines={(clock ? [{ tradeId: 7, ...clock }] : []) as any} />);
 
   it('greys out Accept, says what is missing, but still lets you counter or decline', () => {
     const html = dock(withTrade({ brick: 2 }), 'p2');
@@ -367,7 +367,8 @@ describe('incoming trades', () => {
   it('shows a 20 second clock to the player who has to answer, and not to the offerer', () => {
     const clock = { kind: 'trade', playerIds: ['p2', 'p3'], remainingMs: 20_000, totalMs: 20_000, endsAt: Date.now() + 20_000 };
     expect(dock(withTrade({ ore: 1 }), 'p2', clock)).toMatch(/role="timer"[^>]*>.*or it is declined/s);
-    expect(dock(withTrade({ ore: 1 }), 'p1', clock)).not.toContain('role="timer"');
+    // The offerer sees the same clock, worded for someone waiting on it.
+    expect(dock(withTrade({ ore: 1 }), 'p1', clock)).toMatch(/role="timer"[^>]*>.*until unanswered players count as declined/s);
   });
 
   it('presents a counter to the offerer as accept / decline, and tells the counterer to wait', () => {
@@ -391,6 +392,62 @@ describe('incoming trades', () => {
     const poor = render(<CounterOffer t={t as any} me="p2" hand={rc({ ore: 1 })} busy={false} onSend={noop} onClose={noop} />);
     expect(btn(poor, 'Send counter')).toContain('disabled=""');
     expect(poor).toContain("You don't hold enough to give that");
+  });
+});
+
+describe('several trades at once', () => {
+  const rc = (o: Record<string, number>) => ({ brick: 0, lumber: 0, wool: 0, grain: 0, ore: 0, ...o });
+  const clockFor = (tradeId: number, playerIds: string[]) => ({ kind: 'trade', tradeId, playerIds, remainingMs: 20_000, totalMs: 20_000, endsAt: Date.now() + 20_000 });
+  function busyTable() {
+    let s = afterSetup(3);
+    return {
+      ...s, phase: 'main' as const, returnPhase: null, currentPlayerIndex: 0,
+      players: s.players.map((p) => (p.id === 'p1' ? { ...p, resources: rc({ brick: 4, lumber: 2 }) } : p.id === 'p2' ? { ...p, resources: rc({ ore: 2 }) } : { ...p, resources: rc({ grain: 2 }) })),
+      trades: [
+        { id: 7, threadId: 7, from: 'p1', to: ['p2', 'p3'], give: rc({ brick: 1 }), get: rc({ ore: 1 }), responses: { p2: 'countered', p3: 'pending' } },
+        { id: 9, threadId: 7, from: 'p1', to: ['p2'], give: rc({ brick: 2 }), get: rc({ ore: 2 }), responses: { p2: 'accepted' }, counterBy: 'p2' },
+        { id: 10, threadId: 10, from: 'p1', to: ['p3'], give: rc({ lumber: 1 }), get: rc({ grain: 1 }), responses: { p3: 'pending' } },
+      ],
+    } as GameState;
+  }
+  const clocks = [clockFor(7, ['p3']), clockFor(9, ['p1']), clockFor(10, ['p3'])];
+  const dockOf = (s: GameState, pid: string) =>
+    render(<ActionDock view={publicViewFor(s, pid)} board={s.board} me={pid} moves={getLegalMoves(s, pid)} busy={false} armed={null} setArmed={noop} onAct={noop} tradeDeadlines={clocks as any} />);
+
+  it('lists every open deal, with each counter-offer indented under the offer it answers', () => {
+    const html = dockOf(busyTable(), 'p1');
+    expect(count(html, /aria-label="(Offer|Counter-offer) #\d+"/g)).toBe(3);
+    const offer = html.indexOf('aria-label="Offer #7"');
+    const counter = html.indexOf('aria-label="Counter-offer #9"');
+    const other = html.indexOf('aria-label="Offer #10"');
+    expect(offer).toBeGreaterThan(-1);
+    expect(counter).toBeGreaterThan(offer);
+    expect(counter).toBeLessThan(other); // the counter belongs to offer 7's thread, not to offer 10
+    expect(html.slice(counter - 120, counter)).toContain('ml-5');
+    expect(html).toContain('↔ countered'); // offer 7 shows that p2 answered it with a counter
+  });
+
+  it('gives each deal its own clock, shown only to the people it is running for', () => {
+    const s = busyTable();
+    expect(count(dockOf(s, 'p1'), /role="timer"/g)).toBe(3); // the offerer waits on all three
+    expect(count(dockOf(s, 'p3'), /role="timer"/g)).toBe(2); // offers 7 and 10 are waiting on p3; the counter is not
+    expect(count(dockOf(s, 'p2'), /role="timer"/g)).toBe(0); // p2 has nothing left to answer
+  });
+
+  it('gives the offerer a button per deal and one to add another offer', () => {
+    const html = dockOf(busyTable(), 'p1');
+    expect(count(html, /Cancel offer<\/button>/g)).toBe(2);
+    expect(count(html, /Decline counter<\/button>/g)).toBe(1);
+    expect(btn(html, 'Accept counter')).not.toBe('');
+    expect(btn(html, 'Add another offer')).not.toContain('disabled=""');
+    expect(html).not.toContain('End turn');
+    expect(html).toContain('Building and ending your turn wait');
+  });
+
+  it('lets each recipient answer each deal separately', () => {
+    const html = dockOf(busyTable(), 'p3');
+    expect(count(html, /Accept<\/button>/g)).toBe(2);
+    expect(count(html, /Decline<\/button>/g)).toBe(2);
   });
 });
 

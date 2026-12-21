@@ -1,6 +1,9 @@
 import { createServer, type Server as HttpServer } from 'node:http';
 import type { AddressInfo } from 'node:net';
 import { Server, type Socket } from 'socket.io';
+import { AccountsDb } from './accounts/db';
+import { Presence, createApi } from './accounts/api';
+import { SESSION_COOKIE, parseCookies } from './accounts/auth';
 import { DEFAULT_CONFIG, type ServerConfig } from './config';
 import { cleanName, RoomManager } from './manager';
 import type { Ack } from './protocol';
@@ -11,6 +14,8 @@ export interface GameServer {
   http: HttpServer;
   manager: RoomManager;
   config: ServerConfig;
+  /** Accounts and the game archive; null when `databasePath` is not set. */
+  db: AccountsDb | null;
   /** Starts listening; resolves with the bound port (pass 0 for an ephemeral port). */
   listen(port?: number): Promise<number>;
   close(): Promise<void>;
@@ -22,33 +27,65 @@ const err = (error: string): Ack => ({ ok: false, error });
 interface SocketData {
   roomCode?: string;
   seat?: number;
+  /** Signed-in account for this connection, from the session cookie. */
+  userId?: string;
 }
 
 export function createGameServer(overrides: Partial<ServerConfig> = {}): GameServer {
   const config: ServerConfig = { ...DEFAULT_CONFIG, ...overrides };
+  const db = config.databasePath ? new AccountsDb(config.databasePath) : null;
+  const presence = new Presence();
+  const api = db ? createApi({ db, config, presence }) : null;
 
   const http = createServer((req, res) => {
     if (req.method === 'GET' && req.url === '/health') {
       res.writeHead(200, { 'content-type': 'application/json' });
-      res.end(JSON.stringify({ ok: true, rooms: manager.size }));
+      res.end(JSON.stringify({ ok: true, rooms: manager.size, accounts: db !== null }));
+      return;
+    }
+    if (api) {
+      api(req, res).then(
+        (handled) => {
+          if (!handled && !res.headersSent) res.writeHead(404).end();
+        },
+        (e) => {
+          console.error('[http]', e);
+          if (!res.headersSent) res.writeHead(500).end();
+        },
+      );
       return;
     }
     res.writeHead(404).end();
   });
 
   const io = new Server(http, {
-    cors: { origin: config.corsOrigin },
+    cors: { origin: config.corsOrigin, credentials: true },
     maxHttpBufferSize: 64 * 1024,
   });
   const manager = new RoomManager(config, (socketId, event, payload) => {
     io.to(socketId).emit(event, payload);
-  });
+  }, db);
 
-  const sweeper = setInterval(() => manager.sweep(), 60_000);
+  const sweeper = setInterval(() => {
+    manager.sweep();
+    db?.purgeExpiredSessions();
+  }, 60_000);
   sweeper.unref();
+
+  // Identify the signed-in account (if any) from the session cookie. Guests connect without one.
+  io.use((socket, next) => {
+    const user = db?.userForSession(parseCookies(socket.handshake.headers.cookie)[SESSION_COOKIE]);
+    if (user) (socket.data as SocketData).userId = user.id;
+    next();
+  });
 
   io.on('connection', (socket: Socket) => {
     const data = socket.data as SocketData;
+    if (data.userId) presence.add(data.userId);
+    const account = (): { id: string; rating: number; name: string } | undefined => {
+      const u = data.userId ? db?.userById(data.userId) : null;
+      return u ? { id: u.id, rating: u.rating, name: u.displayName } : undefined;
+    };
 
     const current = (): { room: Room; seat: number } | null => {
       const room = data.roomCode ? manager.get(data.roomCode) : undefined;
@@ -89,7 +126,8 @@ export function createGameServer(overrides: Partial<ServerConfig> = {}): GameSer
     handle('room:create', (p) => {
       if (data.roomCode) return err('already in a room');
       if (!isObj(p)) return err('invalid request');
-      const r = manager.create(p.name, p.seats, p.seatConfig, p.settings);
+      const acct = account();
+      const r = manager.create(acct?.name ?? p.name, p.seats, p.seatConfig, p.settings, acct);
       if (!r.ok) return r;
       bind(r.room, r.seat);
       return { ok: true, code: r.room.code, seat: r.seat, token: r.token, room: r.room.roomView() };
@@ -100,7 +138,8 @@ export function createGameServer(overrides: Partial<ServerConfig> = {}): GameSer
       if (!isObj(p)) return err('invalid request');
       const room = manager.get(p.code);
       if (!room) return err('no such room');
-      const r = room.join(cleanName(p.name, 'Player'));
+      const acct = account();
+      const r = room.join(acct?.name ?? cleanName(p.name, 'Player'), acct);
       if (!r.ok) return r;
       bind(room, r.seat);
       return { ok: true, code: room.code, seat: r.seat, token: r.token, room: room.roomView() };
@@ -166,6 +205,7 @@ export function createGameServer(overrides: Partial<ServerConfig> = {}): GameSer
     });
 
     socket.on('disconnect', () => {
+      if (data.userId) presence.remove(data.userId);
       const room = data.roomCode ? manager.get(data.roomCode) : undefined;
       room?.detach(socket.id);
     });
@@ -176,6 +216,7 @@ export function createGameServer(overrides: Partial<ServerConfig> = {}): GameSer
     http,
     manager,
     config,
+    db,
     listen: (port = config.port) =>
       new Promise((resolve, reject) => {
         http.once('error', reject);
@@ -185,6 +226,7 @@ export function createGameServer(overrides: Partial<ServerConfig> = {}): GameSer
       clearInterval(sweeper);
       manager.closeAll();
       await io.close();
+      db?.close();
     },
   };
 }

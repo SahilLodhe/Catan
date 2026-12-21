@@ -12,9 +12,11 @@ import type {
   RoomSettings,
   RoomView,
   SeatConfig,
+  SessionInfo,
 } from '@hex/shared';
 
-const SERVER_URL: string = import.meta.env.VITE_SERVER_URL ?? 'http://localhost:3001';
+import { ApiError, api } from './lib/api';
+import { SERVER_URL } from './lib/config';
 const SESSION_KEY = 'hex.session';
 const NAME_KEY = 'hex.name';
 
@@ -43,7 +45,11 @@ export interface ClientState {
   over: GameOverPayload | null;
   /** Who the server is waiting on, with the local time it runs out. Null when nobody is on the clock. */
   deadline: (DeadlineView & { endsAt: number }) | null;
+  /** One clock per open deal that is waiting on a human. */
+  tradeDeadlines: (DeadlineView & { tradeId: number; endsAt: number })[];
   toast: Toast | null;
+  /** Who is signed in. Null until the first answer from the server arrives. */
+  account: SessionInfo | null;
   /** An action is in flight. */
   busy: boolean;
 }
@@ -59,7 +65,9 @@ const initial: ClientState = {
   moves: [],
   over: null,
   deadline: null,
+  tradeDeadlines: [],
   toast: null,
+  account: null,
   busy: false,
 };
 
@@ -83,7 +91,8 @@ class GameStore {
   private toastSeq = 0;
 
   constructor() {
-    this.socket = io(SERVER_URL, { autoConnect: false });
+    // withCredentials sends the sign-in cookie so the server knows which account this socket belongs to.
+    this.socket = io(SERVER_URL, { autoConnect: false, withCredentials: true });
     const s = this.socket;
     s.on('connect', () => {
       this.set({ conn: 'connected' });
@@ -102,6 +111,7 @@ class GameStore {
         log,
         // The server sends time remaining (not a clock time), so our clock never needs to match theirs.
         deadline: p.deadline ? { ...p.deadline, endsAt: Date.now() + p.deadline.remainingMs } : null,
+        tradeDeadlines: (p.tradeDeadlines ?? []).flatMap((d) => (d.tradeId === undefined ? [] : [{ ...d, tradeId: d.tradeId, endsAt: Date.now() + d.remainingMs }])),
       });
       void this.refreshMoves();
     });
@@ -114,6 +124,46 @@ class GameStore {
 
   connect(): void {
     if (!this.socket.connected) this.socket.connect();
+    void this.loadSession();
+  }
+
+  // ---- accounts
+
+  async loadSession(): Promise<void> {
+    try {
+      this.set({ account: await api<SessionInfo>('GET', '/api/session') });
+    } catch {
+      // Server without accounts (or offline): everyone is a guest.
+      this.set({ account: { user: null, providers: { google: false, dev: false } } });
+    }
+  }
+
+  /** The socket's identity is fixed at connect time, so reconnect after signing in or out. */
+  private reidentify(): void {
+    if (this.state.room) return;
+    this.socket.disconnect();
+    this.socket.connect();
+  }
+
+  async signInDev(name: string): Promise<boolean> {
+    try {
+      await api('POST', '/auth/dev', { name });
+      await this.loadSession();
+      this.reidentify();
+      return true;
+    } catch (e) {
+      this.toast(e instanceof ApiError ? e.message : 'Sign-in failed', 'error');
+      return false;
+    }
+  }
+
+  async signOut(): Promise<void> {
+    try {
+      await api('POST', '/auth/logout', {});
+    } finally {
+      await this.loadSession();
+      this.reidentify();
+    }
   }
 
   subscribe = (l: () => void): (() => void) => {
@@ -162,9 +212,9 @@ class GameStore {
     }
   }
 
-  async createRoom(name: string, seats: number, seatConfig: SeatConfig[] = []): Promise<void> {
+  async createRoom(name: string, seats: number, seatConfig: SeatConfig[] = [], settings: Partial<RoomSettings> = {}): Promise<void> {
     localStorage.setItem(NAME_KEY, name);
-    const r = await this.call<{ code: string; seat: number; token: string; room: RoomView }>('room:create', { name, seats, seatConfig });
+    const r = await this.call<{ code: string; seat: number; token: string; room: RoomView }>('room:create', { name, seats, seatConfig, settings });
     if (!r.ok) return this.toast(r.error);
     this.saveSession({ code: r.code, seat: r.seat, token: r.token });
     this.set({ room: r.room });

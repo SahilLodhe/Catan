@@ -23,7 +23,7 @@ export async function waitFor(cond: () => boolean, timeoutMs = 20_000, what = 'c
 /** A RoomManager whose transport just records every emission. */
 export function harness(overrides: Partial<ServerConfig> = {}) {
   const sent: Sent[] = [];
-  const manager = new RoomManager({ ...DEFAULT_CONFIG, botDelayMs: 0, ...overrides }, (socketId, event, payload) => {
+  const manager = new RoomManager({ ...DEFAULT_CONFIG, botDelayMs: 0, randomTurnOrder: false, ...overrides }, (socketId, event, payload) => {
     // Round-trip through JSON: tests then see exactly what a client would receive.
     sent.push({ t: Date.now(), socketId, event, payload: JSON.parse(JSON.stringify(payload ?? null)) });
   });

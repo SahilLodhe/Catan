@@ -5,6 +5,7 @@ import type { ActionLogEntry } from './types';
 import type { Mistake } from './mistakes';
 import type { PublicGameView } from './redact';
 import type { Scorecard } from './scorecards';
+import type { RatingChange } from './rating';
 import type { Award, GameStats, ReplayData } from './postgame';
 
 export interface RoomSettings {
@@ -16,6 +17,8 @@ export interface RoomSettings {
   disconnectGraceMs: number;
   /** Which bot fills in. */
   fillBotKind: BotKind;
+  /** 5-6 player rooms: build-only turns for everyone after each turn. Fixed once the game starts. Ignored for 3-4 players. */
+  specialBuildPhase: boolean;
 }
 
 export type SeatConfig = 'open' | 'bot-easy' | 'bot-medium';
@@ -30,6 +33,10 @@ export interface SeatView {
   name: string;
   kind: 'open' | 'human' | 'bot';
   botKind: BotKind | null;
+  /** Account id for signed-in players (links to their profile); null for guests and bots. */
+  userId: string | null;
+  /** The account's rating when they sat down. */
+  rating: number | null;
   connected: boolean;
   /** A bot is currently playing this (human) seat because the player disconnected. */
   botFilled: boolean;
@@ -49,6 +56,8 @@ export interface RoomView {
 export type DeadlineKind = 'setupSettlement' | 'setupRoad' | 'trade';
 export interface DeadlineView {
   kind: DeadlineKind;
+  /** For a trade clock: which deal it belongs to (every open deal has its own). */
+  tradeId?: number;
   /** The humans on the clock. */
   playerIds: PlayerId[];
   remainingMs: number;
@@ -60,8 +69,10 @@ export interface GameStatePayload {
   seq: number;
   view: PublicGameView;
   entry: ActionLogEntry | null;
-  /** Present while a human is on the clock (setup placement or a trade response). */
+  /** Present while a human is on the clock for a setup placement. */
   deadline: DeadlineView | null;
+  /** One clock per open deal that is waiting on a human (offers and counter-offers alike). */
+  tradeDeadlines: DeadlineView[];
 }
 
 export interface GameResults {
@@ -80,6 +91,10 @@ export interface GameResults {
 /** `game:over`: final scorecards and per-player mistake audits. */
 export interface GameOverPayload extends GameResults {
   view: PublicGameView;
+  /** Rating changes for this game; absent when nobody in it has an account. */
+  ratings?: Record<PlayerId, RatingChange>;
+  /** Id of the archived copy of this game, when it was saved. */
+  gameId?: string;
 }
 
 // Client -> server events (all take an optional ack callback):

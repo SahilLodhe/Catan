@@ -9,7 +9,7 @@ let url: string;
 const clients: Socket[] = [];
 
 beforeEach(async () => {
-  server = createGameServer({ botDelayMs: 0, port: 0 });
+  server = createGameServer({ botDelayMs: 0, port: 0, randomTurnOrder: false });
   url = `http://127.0.0.1:${await server.listen(0)}`;
 });
 afterEach(async () => {

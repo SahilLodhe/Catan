@@ -1,3 +1,19 @@
 node_modules
 dist
 *.log
+
+# local data and secrets
+data/
+*.db
+*.db-wal
+*.db-shm
+.env
+.env.*
+!.env.example
+!.env.*.example
+*.pem
+*.key
+client_secret*.json
+credentials*.json
+service-account*.json
+suggestions.txt

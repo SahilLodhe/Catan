@@ -9,6 +9,8 @@ export interface CreateGameOptions {
   seed: number;
   /** Defaults from player count: 3-4 → standard, 5-6 → extended. */
   mode?: BoardMode;
+  /** 5-6 player games: play the Special Building Phase after each turn (default true). Ignored for 3-4 players. */
+  specialBuildPhase?: boolean;
 }
 
 export function createGame(opts: CreateGameOptions): GameState {
@@ -60,8 +62,9 @@ export function createGame(opts: CreateGameOptions): GameState {
     stealCandidates: [],
     freeRoads: 0,
     devCardPlayedThisTurn: false,
-    pendingTrade: null,
+    trades: [],
     tradeSeq: 0,
+    specialBuildEnabled: cfg.specialBuildPhase && (opts.specialBuildPhase ?? true),
     specialBuild: null,
     longestRoad: { holder: null, lengths: Object.fromEntries(ids.map((id) => [id, 0])) },
     largestArmy: { holder: null },

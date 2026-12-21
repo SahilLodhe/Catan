@@ -1,5 +1,6 @@
 import type { PlayerId, PublicGameView, RoomView } from '@hex/shared';
 import { whoMustAct } from '../lib/game';
+import { RatingChip } from './account/bits';
 import { cx, playerColor } from '../lib/theme';
 import { Chip } from './ui';
 
@@ -20,6 +21,7 @@ export function PlayerPanel({ view, room, me }: { view: PublicGameView; room: Ro
             <div className="flex items-center gap-2">
               <span className="h-3.5 w-3.5 shrink-0 rounded-full ring-2 ring-black/40" style={{ background: playerColor(i) }} aria-hidden />
               <span className="min-w-0 flex-1 truncate text-sm font-semibold">{p.name}</span>
+              {seat.rating != null && <RatingChip rating={seat.rating} />}
               {mine && <Chip tone="blue">You</Chip>}
               {seat.kind === 'bot' && <Chip>Bot</Chip>}
               {seat.botFilled && <Chip tone="warn" title="Disconnected: a bot is playing this seat">Bot-filled</Chip>}

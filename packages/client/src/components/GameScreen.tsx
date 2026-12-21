@@ -24,7 +24,7 @@ function Dice({ dice }: { dice: [number, number] | null }) {
 }
 
 export function GameScreen() {
-  const { room, view, board, moves, over, busy, session, log, conn, deadline } = useStore();
+  const { room, view, board, moves, over, busy, session, log, conn, deadline, tradeDeadlines } = useStore();
   const [armed, setArmed] = useState<Armed>(null);
   const [showScore, setShowScore] = useState(true);
   const names = useMemo(() => Object.fromEntries((view?.players ?? []).map((p) => [p.id, p.name])), [view?.players]);
@@ -63,7 +63,7 @@ export function GameScreen() {
             <Board board={board} view={view} me={me} moves={moves} armed={armed} onAct={onAct} />
           </div>
           {mine?.resources && <Hand view={view} me={me} />}
-          <ActionDock view={view} board={board} me={me} moves={moves} busy={busy} armed={armed} setArmed={setArmed} onAct={onAct} deadline={deadline} />
+          <ActionDock view={view} board={board} me={me} moves={moves} busy={busy} armed={armed} setArmed={setArmed} onAct={onAct} deadline={deadline} tradeDeadlines={tradeDeadlines} />
         </section>
 
         <aside aria-label="Log" className="order-3">

@@ -11,10 +11,13 @@ import type { GameState, PlayerId } from './types';
 export function pendingActors(state: GameState): PlayerId[] {
   if (state.phase === 'gameOver') return [];
   if (state.phase === 'discard') return state.players.filter((p) => state.pendingDiscards[p.id]).map((p) => p.id);
-  if (state.phase === 'main' && state.pendingTrade) {
-    const t = state.pendingTrade;
-    const undecided = t.to.filter((id) => t.responses[id] === 'pending');
-    return undecided.length > 0 ? undecided : [t.from];
+  if (state.phase === 'main' && state.trades.length > 0) {
+    // Every recipient with an unanswered deal owes a reply; the turn player owes a decision on a deal
+    // nobody is left to answer (an accepted offer, or a counter-offer).
+    const undecided: PlayerId[] = [];
+    for (const t of state.trades) for (const id of t.to) if (t.responses[id] === 'pending' && !undecided.includes(id)) undecided.push(id);
+    const needsDecision = state.trades.some((t) => !t.to.some((id) => t.responses[id] === 'pending'));
+    return needsDecision ? [...undecided, state.trades[0].from] : undecided;
   }
   const active = activePlayerId(state);
   return active === null ? [] : [active];

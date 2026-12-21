@@ -2,6 +2,7 @@ import { useState } from 'react';
 import type { SeatConfig } from '@hex/shared';
 import { savedName, store, useStore } from '../store';
 import { cx } from '../lib/theme';
+import { Avatar, RatingChip } from './account/bits';
 import { Btn, Card } from './ui';
 
 type Mode = 'standard' | 'extended';
@@ -9,15 +10,17 @@ type Fill = 'open' | 'bot-easy' | 'bot-medium';
 
 const MODES: Record<Mode, { title: string; blurb: string; counts: number[]; hexes: string }> = {
   standard: { title: '3-4 players', blurb: 'Classic board: 19 hexes, 54 intersections.', counts: [3, 4], hexes: '19 hexes' },
-  extended: { title: '5-6 players', blurb: 'Extended board: 30 hexes, 80 intersections, plus the Special Building Phase.', counts: [5, 6], hexes: '30 hexes' },
+  extended: { title: '5-6 players', blurb: 'Extended board: 30 hexes, 80 intersections. The Special Building Phase is optional.', counts: [5, 6], hexes: '30 hexes' },
 };
 
 export function Lobby() {
-  const { conn, resuming } = useStore();
+  const { conn, resuming, account } = useStore();
+  const me = account?.user ?? null;
   const [name, setName] = useState(savedName());
   const [mode, setMode] = useState<Mode>('standard');
   const [seats, setSeats] = useState(4);
   const [fill, setFill] = useState<Fill>('bot-medium');
+  const [sbp, setSbp] = useState(true);
   const [code, setCode] = useState('');
   const [busy, setBusy] = useState(false);
 
@@ -45,10 +48,24 @@ export function Lobby() {
 
       {resuming && <p className="text-center text-sm text-ink2">Rejoining your game…</p>}
 
-      <Card className="p-4">
-        <label htmlFor="name" className="text-xs font-semibold uppercase tracking-wide text-ink2">Your name</label>
-        <input id="name" value={name} maxLength={24} onChange={(e) => setName(e.target.value)} placeholder="Player" className="mt-1.5 w-full rounded-md border border-hair bg-raised px-3 py-2 text-ink outline-none placeholder:text-ink2 focus:border-series" />
-      </Card>
+      {me ? (
+        <Card className="flex items-center gap-3 p-4">
+          <Avatar user={me} size={40} />
+          <div className="min-w-0 flex-1">
+            <p className="text-xs font-semibold uppercase tracking-wide text-ink2">Playing as</p>
+            <p className="truncate font-semibold">{me.displayName} <RatingChip rating={me.rating} className="ml-1 align-middle" /></p>
+          </div>
+          <a href="#/dashboard" className="text-sm text-series hover:underline">Dashboard</a>
+        </Card>
+      ) : (
+        <Card className="p-4">
+          <label htmlFor="name" className="text-xs font-semibold uppercase tracking-wide text-ink2">Your name</label>
+          <input id="name" value={name} maxLength={24} onChange={(e) => setName(e.target.value)} placeholder="Player" className="mt-1.5 w-full rounded-md border border-hair bg-raised px-3 py-2 text-ink outline-none placeholder:text-ink2 focus:border-series" />
+          {account && (account.providers.google || account.providers.dev) && (
+            <p className="mt-2 text-xs text-ink2">Playing as a guest: no rating or archive. <a href="#/signin" className="text-series hover:underline">Sign in</a> to keep both.</p>
+          )}
+        </Card>
+      )}
 
       <div className="grid gap-6 md:grid-cols-2">
         <Card title="Create a room" className="flex flex-col gap-4 p-4">
@@ -68,6 +85,17 @@ export function Lobby() {
               ))}
             </div>
           </div>
+          {mode === 'extended' && (
+            <div role="radiogroup" aria-label="Special Building Phase">
+              <p className="text-xs font-semibold uppercase tracking-wide text-ink2">Special Building Phase?</p>
+              <div className="mt-1.5 flex gap-2">
+                {([[true, 'Yes'], [false, 'No']] as const).map(([v, label]) => (
+                  <button key={label} role="radio" aria-checked={sbp === v} onClick={() => setSbp(v)} className={cx('h-10 w-20 rounded-md border font-semibold', sbp === v ? 'border-series bg-track/40' : 'border-hair bg-raised hover:border-axis')}>{label}</button>
+                ))}
+              </div>
+              <p className="mt-1 text-xs text-ink2">{sbp ? 'After each turn, every other player gets a build-only turn (roads, settlements, cities; no trades or dev cards).' : 'Normal Catan turns: no build-only turns between players.'}</p>
+            </div>
+          )}
           <div>
             <label htmlFor="fill" className="text-xs font-semibold uppercase tracking-wide text-ink2">Other seats</label>
             <select id="fill" value={fill} onChange={(e) => setFill(e.target.value as Fill)} className="mt-1.5 w-full rounded-md border border-hair bg-raised px-3 py-2 text-sm">
@@ -77,7 +105,7 @@ export function Lobby() {
             </select>
             <p className="mt-1 text-xs text-ink2">You can add or remove bots seat by seat in the next screen.</p>
           </div>
-          <Btn variant="primary" className="py-2.5" disabled={offline || busy} onClick={() => run(() => store.createRoom(cleanName, seats, Array<SeatConfig>(seats - 1).fill(fill)))}>
+          <Btn variant="primary" className="py-2.5" disabled={offline || busy} onClick={() => run(() => store.createRoom(cleanName, seats, Array<SeatConfig>(seats - 1).fill(fill), mode === 'extended' ? { specialBuildPhase: sbp } : {}))}>
             Create room
           </Btn>
         </Card>
