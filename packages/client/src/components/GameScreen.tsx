@@ -1,7 +1,7 @@
 import { useCallback, useMemo, useState } from 'react';
-import type { Action } from '@hex/shared';
+import type { Action, Resource, ResourceCounts } from '@hex/shared';
 import { store, useStore } from '../store';
-import { nameOf, phaseLabel, whoMustAct } from '../lib/game';
+import { emptyCounts, nameOf, phaseLabel, whoMustAct } from '../lib/game';
 import { cx } from '../lib/theme';
 import { ActionDock } from './ActionDock';
 import { Banners } from './Banners';
@@ -11,6 +11,7 @@ import { Hand } from './Hand';
 import { LogFeed } from './LogFeed';
 import { PlayerPanel } from './PlayerPanel';
 import { ScoreModal } from './ScoreModal';
+import { TradePanel } from './TradePanel';
 import { Btn, Card } from './ui';
 
 function Dice({ dice }: { dice: [number, number] | null }) {
@@ -27,6 +28,8 @@ export function GameScreen() {
   const { room, view, board, moves, over, busy, session, log, conn, deadline, tradeDeadlines } = useStore();
   const [armed, setArmed] = useState<Armed>(null);
   const [showScore, setShowScore] = useState(true);
+  const [tradeOpen, setTradeOpen] = useState(false);
+  const [tradeGive, setTradeGive] = useState<ResourceCounts>(emptyCounts);
   const names = useMemo(() => Object.fromEntries((view?.players ?? []).map((p) => [p.id, p.name])), [view?.players]);
   const onAct = useCallback((a: Action): void => {
     setArmed(null);
@@ -38,6 +41,14 @@ export function GameScreen() {
   const mine = view.players.find((p) => p.id === me);
   const myTurn = whoMustAct(view).includes(me) && view.phase !== 'gameOver';
   const mustDiscard = view.phase === 'discard' ? view.pendingDiscards[me] : undefined;
+  const selectTradeResource = (r: Resource): void => {
+    setTradeOpen(true);
+    setTradeGive((selected) => ({ ...selected, [r]: Math.min(mine?.resources?.[r] ?? 0, selected[r] + 1) }));
+  };
+  const closeTrade = (): void => {
+    setTradeOpen(false);
+    setTradeGive(emptyCounts());
+  };
 
   return (
     <div className="flex min-h-full flex-col">
@@ -62,8 +73,9 @@ export function GameScreen() {
           <div className="h-[min(64vh,680px)] min-h-[340px] overflow-hidden rounded-lg border border-hair">
             <Board board={board} view={view} me={me} moves={moves} armed={armed} onAct={onAct} />
           </div>
-          {mine?.resources && <Hand view={view} me={me} />}
-          <ActionDock view={view} board={board} me={me} moves={moves} busy={busy} armed={armed} setArmed={setArmed} onAct={onAct} deadline={deadline} tradeDeadlines={tradeDeadlines} />
+          {mine?.resources && <Hand view={view} me={me} onSelectResource={selectTradeResource} selectedResources={tradeGive} />}
+          {tradeOpen && <TradePanel view={view} board={board} me={me} moves={moves} busy={busy} give={tradeGive} onGiveChange={setTradeGive} onAct={(a) => { closeTrade(); onAct(a); }} onClose={closeTrade} />}
+          <ActionDock view={view} me={me} moves={moves} busy={busy} armed={armed} setArmed={setArmed} onAct={onAct} deadline={deadline} tradeDeadlines={tradeDeadlines} />
         </section>
 
         <aside aria-label="Log" className="order-3">

@@ -110,7 +110,7 @@ describe('Board', () => {
 
 describe('phase UI', () => {
   const dock = (s: GameState, pid = 'p1', armed = null) =>
-    render(<ActionDock view={publicViewFor(s, pid)} board={s.board} me={pid} moves={getLegalMoves(s, pid)} busy={false} armed={armed} setArmed={noop} onAct={noop} />);
+    render(<ActionDock view={publicViewFor(s, pid)} me={pid} moves={getLegalMoves(s, pid)} busy={false} armed={armed} setArmed={noop} onAct={noop} />);
 
   it('roll phase: Roll dice for the active player, a waiting message for everyone else', () => {
     const s = afterSetup(3);
@@ -119,7 +119,7 @@ describe('phase UI', () => {
     expect(dock(s, 'p2')).not.toContain('Roll dice');
   });
 
-  it('main phase: build buttons enable only when affordable and legal; trade and end turn available', () => {
+  it('main phase: build buttons enable only when affordable and legal, with end turn and dev-card actions', () => {
     let s = afterSetup(3);
     s = applyAction({ ...s, rng: 3 }, { type: 'ROLL_DICE', playerId: 'p1' });
     if (s.phase !== 'main') s = { ...s, phase: 'main', returnPhase: null, pendingDiscards: {} };
@@ -129,7 +129,7 @@ describe('phase UI', () => {
     expect(btn('Road')).not.toContain('disabled=""');
     expect(btn('Settlement')).toContain('disabled=""');
     expect(btn('City')).toContain('disabled=""');
-    expect(html).toContain('Trade');
+    expect(html).not.toContain('🤝 Trade');
     expect(html).toContain('End turn');
     expect(html).toContain('Buy dev card');
   });
@@ -347,7 +347,7 @@ describe('incoming trades', () => {
     return s;
   }
   const dock = (s: GameState, pid: string, clock: object | null = null) =>
-    render(<ActionDock view={publicViewFor(s, pid)} board={s.board} me={pid} moves={getLegalMoves(s, pid)} busy={false} armed={null} setArmed={noop} onAct={noop} tradeDeadlines={(clock ? [{ tradeId: 7, ...clock }] : []) as any} />);
+    render(<ActionDock view={publicViewFor(s, pid)} me={pid} moves={getLegalMoves(s, pid)} busy={false} armed={null} setArmed={noop} onAct={noop} tradeDeadlines={(clock ? [{ tradeId: 7, ...clock }] : []) as any} />);
 
   it('greys out Accept, says what is missing, but still lets you counter or decline', () => {
     const html = dock(withTrade({ brick: 2 }), 'p2');
@@ -412,7 +412,7 @@ describe('several trades at once', () => {
   }
   const clocks = [clockFor(7, ['p3']), clockFor(9, ['p1']), clockFor(10, ['p3'])];
   const dockOf = (s: GameState, pid: string) =>
-    render(<ActionDock view={publicViewFor(s, pid)} board={s.board} me={pid} moves={getLegalMoves(s, pid)} busy={false} armed={null} setArmed={noop} onAct={noop} tradeDeadlines={clocks as any} />);
+    render(<ActionDock view={publicViewFor(s, pid)} me={pid} moves={getLegalMoves(s, pid)} busy={false} armed={null} setArmed={noop} onAct={noop} tradeDeadlines={clocks as any} />);
 
   it('lists every open deal, with each counter-offer indented under the offer it answers', () => {
     const html = dockOf(busyTable(), 'p1');
@@ -434,12 +434,13 @@ describe('several trades at once', () => {
     expect(count(dockOf(s, 'p2'), /role="timer"/g)).toBe(0); // p2 has nothing left to answer
   });
 
-  it('gives the offerer a button per deal and one to add another offer', () => {
+  it('keeps existing offers actionable without a separate trade launcher', () => {
     const html = dockOf(busyTable(), 'p1');
     expect(count(html, /Cancel offer<\/button>/g)).toBe(2);
     expect(count(html, /Decline counter<\/button>/g)).toBe(1);
     expect(btn(html, 'Accept counter')).not.toBe('');
-    expect(btn(html, 'Add another offer')).not.toContain('disabled=""');
+    expect(html).not.toContain('Add another offer');
+    expect(html).not.toContain('🤝 Trade');
     expect(html).not.toContain('End turn');
     expect(html).toContain('Building and ending your turn wait');
   });
@@ -455,7 +456,7 @@ describe('development cards', () => {
   it('explains each card you hold, right under the play buttons and on the card itself', () => {
     let s = afterSetup(3);
     s = { ...s, phase: 'main', returnPhase: null, turn: 9, players: s.players.map((p) => (p.id === 'p1' ? { ...p, devCards: [{ type: 'knight', boughtOnTurn: 2 }, { type: 'yearOfPlenty', boughtOnTurn: 2 }, { type: 'victoryPoint', boughtOnTurn: 2 }] } : p)) };
-    const dockHtml = render(<ActionDock view={publicViewFor(s, 'p1')} board={s.board} me="p1" moves={getLegalMoves(s, 'p1')} busy={false} armed={null} setArmed={noop} onAct={noop} />);
+    const dockHtml = render(<ActionDock view={publicViewFor(s, 'p1')} me="p1" moves={getLegalMoves(s, 'p1')} busy={false} armed={null} setArmed={noop} onAct={noop} />);
     expect(dockHtml).toContain('What your development cards do');
     expect(dockHtml).toContain('Move the robber to any hex and steal one card');
     expect(dockHtml).toContain('Take any two resource cards from the bank');

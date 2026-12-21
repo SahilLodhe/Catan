@@ -1,12 +1,11 @@
 import { useState } from 'react';
-import { type Action, type Board, COSTS, MAX_OPEN_OFFERS, type PendingTrade, type PlayerId, type PublicGameView, RESOURCES, type Resource } from '@hex/shared';
+import { type Action, COSTS, type PendingTrade, type PlayerId, type PublicGameView, RESOURCES, type Resource } from '@hex/shared';
 import type { ClientState } from '../store';
 import { costText, emptyCounts, hasMove, missingFor, nameOf, whoMustAct } from '../lib/game';
 import { DEV_DESC, DEV_LABEL, RES, cx } from '../lib/theme';
 import type { Armed } from './Board';
 import { CounterOffer } from './CounterOffer';
 import { Timer } from './Timer';
-import { TradePanel } from './TradePanel';
 import { YearOfPlentyPicker } from './YearOfPlenty';
 import { Btn, Card } from './ui';
 
@@ -18,7 +17,6 @@ const BUILDS = [
 
 interface Props {
   view: PublicGameView;
-  board: Board;
   me: PlayerId;
   moves: Action[];
   busy: boolean;
@@ -122,8 +120,7 @@ function TradeThreads({ view, me, moves, busy, onAct, tradeDeadlines }: Pick<Pro
 }
 
 export function ActionDock(p: Props) {
-  const { view, board, me, moves, busy, armed, setArmed, onAct, tradeDeadlines = [] } = p;
-  const [trading, setTrading] = useState(false);
+  const { view, me, moves, busy, armed, setArmed, onAct, tradeDeadlines = [] } = p;
   const [picker, setPicker] = useState<null | 'yop' | 'mono'>(null);
   const [mono, setMono] = useState<Resource | null>(null);
 
@@ -215,7 +212,6 @@ export function ActionDock(p: Props) {
           <TradeThreads view={view} me={me} moves={moves} busy={busy} onAct={act} tradeDeadlines={tradeDeadlines} />
           {isTurnPlayer && openTrades && (
             <div className="flex flex-wrap items-center gap-2">
-              <Btn disabled={busy || !has('OFFER_TRADE')} title={has('OFFER_TRADE') ? 'Open another offer alongside these' : `At most ${MAX_OPEN_OFFERS} offers can be open at once`} onClick={() => setTrading(true)}>🤝 Add another offer</Btn>
               <span className="text-xs text-ink2">Building and ending your turn wait until every open deal is accepted, declined or cancelled.</span>
             </div>
           )}
@@ -226,7 +222,6 @@ export function ActionDock(p: Props) {
                 <Btn disabled={busy || !has('BUY_DEV_CARD')} title={`Draw one random card (Knight, Road Building, Year of Plenty, Monopoly or Victory Point). Cost: ${costText(COSTS.devCard)} · ${view.devDeckCount} left in the deck`} onClick={() => act({ type: 'BUY_DEV_CARD', playerId: me })}>
                   🃏 Buy dev card <span className="text-xs text-ink2">{costText(COSTS.devCard)}</span>
                 </Btn>
-                <Btn disabled={busy} onClick={() => setTrading(true)}>🤝 Trade</Btn>
                 {devTypes.map((t) => {
                   const type = ({ knight: 'PLAY_KNIGHT', roadBuilding: 'PLAY_ROAD_BUILDING', yearOfPlenty: 'PLAY_YEAR_OF_PLENTY', monopoly: 'PLAY_MONOPOLY' } as Record<string, Action['type']>)[t];
                   const ok = has(type);
@@ -268,7 +263,6 @@ export function ActionDock(p: Props) {
   return (
     <Card className="p-3">
       {body}
-      {trading && <TradePanel view={view} board={board} me={me} moves={moves} busy={busy} onAct={(a) => { setTrading(false); act(a); }} onClose={() => setTrading(false)} />}
     </Card>
   );
 }
