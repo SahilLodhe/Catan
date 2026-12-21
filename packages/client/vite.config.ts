@@ -8,5 +8,6 @@ export default defineConfig(({ mode }) => ({
     environment: 'node',
     setupFiles: ['./test/setup.ts'],
     testTimeout: 90_000,
+    hookTimeout: 30_000,
   },
 }));

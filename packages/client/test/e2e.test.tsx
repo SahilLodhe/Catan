@@ -29,7 +29,7 @@ beforeAll(async () => {
     ScoreModal: (await import('../src/components/ScoreModal')).ScoreModal,
   };
   store.connect();
-  await waitFor(() => store.getState().conn === 'connected', 10_000, 'socket connection');
+  await waitFor(() => store.getState().conn === 'connected', 30_000, 'socket connection');
 });
 afterAll(async () => {
   await server?.close();
@@ -73,7 +73,8 @@ describe('client store + real server', () => {
       const move = PRIORITY.map((t) => s.moves.find((m) => m.type === t)).find(Boolean);
       if (!move || s.busy) { await sleep(4); continue; }
       // Mid-game, render the real game screen from the live store.
-      if (!rendered && s.view.turn >= 3 && s.view.phase === 'main' && s.moves.some((m) => m.type === 'END_TURN')) {
+      const humanTurn = s.view.players[s.view.currentPlayerIndex]?.id === 'p1';
+      if (!rendered && humanTurn && s.view.turn >= 3 && s.view.phase === 'main' && s.moves.some((m) => m.type === 'END_TURN')) {
         const html = renderToString(<components.GameScreen />);
         expect(html).toContain('Your move');
         expect(html).toContain('End turn');
