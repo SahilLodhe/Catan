@@ -14,7 +14,7 @@ export interface GameServer {
   http: HttpServer;
   manager: RoomManager;
   config: ServerConfig;
-  /** Accounts and the game archive; null when `databasePath` is not set. */
+  /** Accounts and the game archive; null when no database is configured. */
   db: AccountsDb | null;
   /** Starts listening; resolves with the bound port (pass 0 for an ephemeral port). */
   listen(port?: number): Promise<number>;
@@ -33,7 +33,8 @@ interface SocketData {
 
 export function createGameServer(overrides: Partial<ServerConfig> = {}): GameServer {
   const config: ServerConfig = { ...DEFAULT_CONFIG, ...overrides };
-  const db = config.databasePath ? new AccountsDb(config.databasePath) : null;
+  const dbLocation = config.databaseUrl ?? config.databasePath;
+  const db = dbLocation ? new AccountsDb(dbLocation, config.databaseAuthToken ?? undefined) : null;
   const presence = new Presence();
   const api = db ? createApi({ db, config, presence }) : null;
 
@@ -68,22 +69,30 @@ export function createGameServer(overrides: Partial<ServerConfig> = {}): GameSer
 
   const sweeper = setInterval(() => {
     manager.sweep();
-    db?.purgeExpiredSessions();
+    if (db) void db.purgeExpiredSessions().catch((e) => console.error('[sessions]', e));
   }, 60_000);
   sweeper.unref();
 
   // Identify the signed-in account (if any) from the session cookie. Guests connect without one.
   io.use((socket, next) => {
-    const user = db?.userForSession(parseCookies(socket.handshake.headers.cookie)[SESSION_COOKIE]);
-    if (user) (socket.data as SocketData).userId = user.id;
-    next();
+    if (!db) return next();
+    void db.userForSession(parseCookies(socket.handshake.headers.cookie)[SESSION_COOKIE]).then(
+      (user) => {
+        if (user) (socket.data as SocketData).userId = user.id;
+        next();
+      },
+      (e: unknown) => {
+        console.error('[socket session]', e);
+        next(new Error('Could not validate session'));
+      },
+    );
   });
 
   io.on('connection', (socket: Socket) => {
     const data = socket.data as SocketData;
     if (data.userId) presence.add(data.userId);
-    const account = (): { id: string; rating: number; name: string } | undefined => {
-      const u = data.userId ? db?.userById(data.userId) : null;
+    const account = async (): Promise<{ id: string; rating: number; name: string } | undefined> => {
+      const u = data.userId && db ? await db.userById(data.userId) : null;
       return u ? { id: u.id, rating: u.rating, name: u.displayName } : undefined;
     };
 
@@ -110,35 +119,38 @@ export function createGameServer(overrides: Partial<ServerConfig> = {}): GameSer
       }
     };
 
-    const handle = (event: string, fn: (payload: unknown) => unknown): void => {
+    const handle = (event: string, fn: (payload: unknown) => unknown | Promise<unknown>): void => {
       socket.on(event, (payload: unknown, ack?: unknown) => {
-        let result: unknown;
-        try {
-          result = fn(payload);
-        } catch (e) {
-          console.error(`[${event}]`, e);
-          result = err('internal error');
-        }
-        if (typeof ack === 'function') ack(result);
+        void Promise.resolve()
+          .then(() => fn(payload))
+          .then(
+            (result) => {
+              if (typeof ack === 'function') ack(result);
+            },
+            (e: unknown) => {
+              console.error(`[${event}]`, e);
+              if (typeof ack === 'function') ack(err('internal error'));
+            },
+          );
       });
     };
 
-    handle('room:create', (p) => {
+    handle('room:create', async (p) => {
       if (data.roomCode) return err('already in a room');
       if (!isObj(p)) return err('invalid request');
-      const acct = account();
+      const acct = await account();
       const r = manager.create(acct?.name ?? p.name, p.seats, p.seatConfig, p.settings, acct);
       if (!r.ok) return r;
       bind(r.room, r.seat);
       return { ok: true, code: r.room.code, seat: r.seat, token: r.token, room: r.room.roomView() };
     });
 
-    handle('room:join', (p) => {
+    handle('room:join', async (p) => {
       if (data.roomCode) return err('already in a room');
       if (!isObj(p)) return err('invalid request');
       const room = manager.get(p.code);
       if (!room) return err('no such room');
-      const acct = account();
+      const acct = await account();
       const r = room.join(acct?.name ?? cleanName(p.name, 'Player'), acct);
       if (!r.ok) return r;
       bind(room, r.seat);
@@ -217,16 +229,18 @@ export function createGameServer(overrides: Partial<ServerConfig> = {}): GameSer
     manager,
     config,
     db,
-    listen: (port = config.port) =>
-      new Promise((resolve, reject) => {
+    listen: async (port = config.port) => {
+      await db?.ready;
+      return new Promise<number>((resolve, reject) => {
         http.once('error', reject);
         http.listen(port, () => resolve((http.address() as AddressInfo).port));
-      }),
+      });
+    },
     close: async () => {
       clearInterval(sweeper);
       manager.closeAll();
       await io.close();
-      db?.close();
+      await db?.close();
     },
   };
 }

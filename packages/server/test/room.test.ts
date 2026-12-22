@@ -304,6 +304,12 @@ describe('bot runner', () => {
     expect(DEFAULT_CONFIG.botDelayMs).toBe(1000);
     expect(loadConfig({}).botDelayMs).toBe(1000);
     expect(loadConfig({ BOT_DELAY_MS: '250', BOT_FILL_ON_DISCONNECT: 'true', PORT: '4000' })).toMatchObject({ botDelayMs: 250, botFillOnDisconnect: true, port: 4000 });
+    expect(loadConfig({ TURSO_DATABASE_URL: ' libsql://db.turso.io ', TURSO_AUTH_TOKEN: ' token ' })).toMatchObject({
+      databaseUrl: 'libsql://db.turso.io',
+      databaseAuthToken: 'token',
+    });
+    expect(() => loadConfig({ TURSO_DATABASE_URL: 'libsql://db.turso.io' })).toThrow(/must both be set/);
+    expect(() => loadConfig({ TURSO_AUTH_TOKEN: 'token' })).toThrow(/must both be set/);
     expect(loadConfig({ BOT_DELAY_MS: 'abc' }).botDelayMs).toBe(1000);
     const h = harness({ botDelayMs: DEFAULT_CONFIG.botDelayMs });
     const { room } = track(newRoom(h, 3, ['bot-easy', 'bot-easy']));

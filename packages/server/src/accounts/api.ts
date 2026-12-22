@@ -81,14 +81,15 @@ export function createApi({ db, config, presence, fetchImpl }: ApiDeps): (req: I
   const sessionCookie = (token: string, expiresAt: number): string =>
     setCookie(SESSION_COOKIE, token, { maxAgeSec: Math.floor((expiresAt - Date.now()) / 1000), secure: config.secureCookies });
 
-  const userFor = (req: IncomingMessage): UserRow | null => db.userForSession(parseCookies(req.headers.cookie)[SESSION_COOKIE]);
+  const userFor = (req: IncomingMessage): Promise<UserRow | null> => db.userForSession(parseCookies(req.headers.cookie)[SESSION_COOKIE]);
 
   function pub(u: UserRow) {
     return db.toPublic(u, presence.has(u.id));
   }
 
-  function summaryOf(userId: string) {
-    return { stats: db.statsFor(userId), ratingHistory: db.ratingHistory(userId), recent: db.gamesFor(userId, { limit: 10 }).games };
+  async function summaryOf(userId: string) {
+    const [stats, ratingHistory, games] = await Promise.all([db.statsFor(userId), db.ratingHistory(userId), db.gamesFor(userId, { limit: 10 })]);
+    return { stats, ratingHistory, recent: games.games };
   }
 
   return async function handle(req, res): Promise<boolean> {
@@ -136,8 +137,8 @@ export function createApi({ db, config, presence, fetchImpl }: ApiDeps): (req: I
         };
         try {
           const g = await finishGoogle(config.google, redirectUri, url.searchParams, parseCookies(req.headers.cookie)[oauthCookieName], fetchImpl);
-          const user = db.upsertUser(`google:${g.sub}`, { email: g.email, name: g.name, avatarUrl: g.picture });
-          const s = db.createSession(user.id);
+          const user = await db.upsertUser(`google:${g.sub}`, { email: g.email, name: g.name, avatarUrl: g.picture });
+          const s = await db.createSession(user.id);
           res.writeHead(302, { location: `${config.clientUrl}/#/dashboard`, 'set-cookie': [sessionCookie(s.token, s.expiresAt), clearCookie(oauthCookieName, config.secureCookies)] });
           res.end();
         } catch (e) {
@@ -151,35 +152,35 @@ export function createApi({ db, config, presence, fetchImpl }: ApiDeps): (req: I
         const body = await readJson(req);
         const name = cleanDisplayName(body.name);
         if (!name) throw new HttpError(400, 'Pick a name of 2-24 characters');
-        const user = db.upsertUser(`dev:${name.toLowerCase()}`, { email: `${name.toLowerCase().replace(/\s+/g, '.')}@dev.local`, name });
-        const s = db.createSession(user.id);
+        const user = await db.upsertUser(`dev:${name.toLowerCase()}`, { email: `${name.toLowerCase().replace(/\s+/g, '.')}@dev.local`, name });
+        const s = await db.createSession(user.id);
         json(res, 200, { user: db.toSelf(user) }, { 'set-cookie': sessionCookie(s.token, s.expiresAt) });
         return true;
       }
       if (path === '/auth/logout' && method === 'POST') {
         const token = parseCookies(req.headers.cookie)[SESSION_COOKIE];
-        if (token) db.deleteSession(token);
+        if (token) await db.deleteSession(token);
         json(res, 200, { ok: true }, { 'set-cookie': clearCookie(SESSION_COOKIE, config.secureCookies) });
         return true;
       }
 
       // -------------------------------------------------------------- API
       if (path === '/api/session' && method === 'GET') {
-        const u = userFor(req);
+        const u = await userFor(req);
         const info: SessionInfo = { user: u ? db.toSelf(u) : null, providers: { google: Boolean(config.google), dev: config.devLogin } };
         json(res, 200, info);
         return true;
       }
 
-      const me = userFor(req);
+      const me = await userFor(req);
       if (!me) throw new HttpError(401, 'Sign in required');
       if (method !== 'GET' && !writeLimit.allow(me.id)) throw new HttpError(429, 'Slow down a little');
 
       if (path === '/api/me/dashboard' && method === 'GET') {
-        const friends = db.listFriends(me.id, presence.has);
+        const [friends, summary] = await Promise.all([db.listFriends(me.id, presence.has), summaryOf(me.id)]);
         const body: Dashboard = {
           user: db.toSelf(me),
-          ...summaryOf(me.id),
+          ...summary,
           friends: { friends: friends.filter((f) => f.status === 'friend').length, incoming: friends.filter((f) => f.status === 'incoming').length, onlineNow: friends.filter((f) => f.status === 'friend' && f.user.online).map((f) => f.user) },
         };
         json(res, 200, body);
@@ -187,61 +188,62 @@ export function createApi({ db, config, presence, fetchImpl }: ApiDeps): (req: I
       }
       if (path === '/api/me' && method === 'PATCH') {
         const body = await readJson(req);
-        if (!db.setDisplayName(me.id, body.displayName as string)) throw new HttpError(400, 'Name must be 2-24 characters');
-        json(res, 200, { user: db.toSelf(db.userById(me.id)!) });
+        if (!(await db.setDisplayName(me.id, body.displayName as string))) throw new HttpError(400, 'Name must be 2-24 characters');
+        json(res, 200, { user: db.toSelf((await db.userById(me.id))!) });
         return true;
       }
       if (path === '/api/me' && method === 'DELETE') {
-        db.deleteUser(me.id);
+        await db.deleteUser(me.id);
         json(res, 200, { ok: true }, { 'set-cookie': clearCookie(SESSION_COOKIE, config.secureCookies) });
         return true;
       }
       if (path === '/api/me/games' && method === 'GET') {
         const q = url.searchParams;
-        const page: ArchivePage = db.gamesFor(me.id, { limit: Number(q.get('limit') ?? 20), offset: Number(q.get('offset') ?? 0), mode: q.get('mode') ?? undefined, result: q.get('result') ?? undefined });
+        const page: ArchivePage = await db.gamesFor(me.id, { limit: Number(q.get('limit') ?? 20), offset: Number(q.get('offset') ?? 0), mode: q.get('mode') ?? undefined, result: q.get('result') ?? undefined });
         json(res, 200, page);
         return true;
       }
       let m = /^\/api\/games\/([0-9a-f-]{36})$/.exec(path);
       if (m && method === 'GET') {
-        const g = db.archivedGame(m[1], me.id);
+        const g = await db.archivedGame(m[1], me.id);
         if (!g) throw new HttpError(404, 'Game not found');
         json(res, 200, g);
         return true;
       }
 
       if (path === '/api/friends' && method === 'GET') {
-        const list: FriendEntry[] = db.listFriends(me.id, presence.has);
+        const list: FriendEntry[] = await db.listFriends(me.id, presence.has);
         json(res, 200, list);
         return true;
       }
       if (path === '/api/friends' && method === 'POST') {
         const body = await readJson(req);
-        const target = typeof body.code === 'string' ? db.userByFriendCode(body.code) : typeof body.userId === 'string' ? db.userById(body.userId) : null;
+        const target = typeof body.code === 'string' ? await db.userByFriendCode(body.code) : typeof body.userId === 'string' ? await db.userById(body.userId) : null;
         if (!target) throw new HttpError(404, 'No player has that friend code');
-        const r = db.requestFriend(me.id, target.id);
+        const r = await db.requestFriend(me.id, target.id);
         if (!r.ok) throw new HttpError(409, r.error);
         json(res, 200, { status: r.status, user: pub(target) });
         return true;
       }
       m = /^\/api\/friends\/([0-9a-f-]{36})\/(accept|decline)$/.exec(path);
       if (m && method === 'POST') {
-        if (!db.respondToFriend(me.id, m[1], m[2] === 'accept')) throw new HttpError(404, 'No such request');
+        if (!(await db.respondToFriend(me.id, m[1], m[2] === 'accept'))) throw new HttpError(404, 'No such request');
         json(res, 200, { ok: true });
         return true;
       }
       m = /^\/api\/friends\/([0-9a-f-]{36})$/.exec(path);
       if (m && method === 'DELETE') {
-        if (!db.removeFriend(me.id, m[1])) throw new HttpError(404, 'Not a friend');
+        if (!(await db.removeFriend(me.id, m[1]))) throw new HttpError(404, 'Not a friend');
         json(res, 200, { ok: true });
         return true;
       }
 
       m = /^\/api\/users\/([0-9a-f-]{36})$/.exec(path);
       if (m && method === 'GET') {
-        const u = db.userById(m[1]);
+        const u = await db.userById(m[1]);
         if (!u) throw new HttpError(404, 'No such player');
-        const profile: Profile = { user: pub(u), ...summaryOf(u.id), relation: u.id === me.id ? 'self' : db.friendStatus(me.id, u.id) };
+        const [summary, relation] = await Promise.all([summaryOf(u.id), u.id === me.id ? ('self' as const) : db.friendStatus(me.id, u.id)]);
+        const profile: Profile = { user: pub(u), ...summary, relation };
         json(res, 200, profile);
         return true;
       }

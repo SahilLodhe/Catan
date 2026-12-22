@@ -1,0 +1,84 @@
+services:
+  - type: web
+    name: catan-production
+    runtime: node
+    plan: free
+    branch: main
+    buildCommand: pnpm install --frozen-lockfile --prod=false && pnpm --filter @hex/server typecheck
+    startCommand: pnpm --filter @hex/server start
+    healthCheckPath: /health
+    envVars:
+      - key: DATABASE_PATH
+        value: ""
+      - key: TURSO_DATABASE_URL
+        sync: false
+      - key: TURSO_AUTH_TOKEN
+        sync: false
+      - key: GOOGLE_CLIENT_ID
+        sync: false
+      - key: GOOGLE_CLIENT_SECRET
+        sync: false
+      - key: CLIENT_URL
+        sync: false
+      - key: CORS_ORIGIN
+        sync: false
+      - key: PUBLIC_URL
+        sync: false
+      - key: DEV_LOGIN
+        value: "false"
+
+  - type: web
+    name: catan-staging
+    runtime: node
+    plan: free
+    branch: staging
+    buildCommand: pnpm install --frozen-lockfile --prod=false && pnpm --filter @hex/server typecheck
+    startCommand: pnpm --filter @hex/server start
+    healthCheckPath: /health
+    envVars:
+      - key: DATABASE_PATH
+        value: ""
+      - key: TURSO_DATABASE_URL
+        sync: false
+      - key: TURSO_AUTH_TOKEN
+        sync: false
+      - key: GOOGLE_CLIENT_ID
+        sync: false
+      - key: GOOGLE_CLIENT_SECRET
+        sync: false
+      - key: CLIENT_URL
+        sync: false
+      - key: CORS_ORIGIN
+        sync: false
+      - key: PUBLIC_URL
+        sync: false
+      - key: DEV_LOGIN
+        value: "false"
+
+  - type: web
+    name: catan-development
+    runtime: node
+    plan: free
+    branch: dev
+    buildCommand: pnpm install --frozen-lockfile --prod=false && pnpm --filter @hex/server typecheck
+    startCommand: pnpm --filter @hex/server start
+    healthCheckPath: /health
+    envVars:
+      - key: DATABASE_PATH
+        value: ""
+      - key: TURSO_DATABASE_URL
+        sync: false
+      - key: TURSO_AUTH_TOKEN
+        sync: false
+      - key: GOOGLE_CLIENT_ID
+        sync: false
+      - key: GOOGLE_CLIENT_SECRET
+        sync: false
+      - key: CLIENT_URL
+        sync: false
+      - key: CORS_ORIGIN
+        sync: false
+      - key: PUBLIC_URL
+        sync: false
+      - key: DEV_LOGIN
+        value: "false"

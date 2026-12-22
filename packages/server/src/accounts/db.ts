@@ -1,11 +1,10 @@
-// Accounts, sessions, friends and the game archive, in one SQLite file (Node's built-in
-// `node:sqlite`, so there is nothing to install). Every query is parameterised.
+// Accounts, sessions, friends and the game archive in a local or hosted SQLite-compatible database.
 import { createHash, randomBytes, randomInt, randomUUID } from 'node:crypto';
 import { mkdirSync } from 'node:fs';
-import { dirname } from 'node:path';
+import { dirname, resolve } from 'node:path';
+import { pathToFileURL, fileURLToPath } from 'node:url';
 import { gunzipSync, gzipSync } from 'node:zlib';
-import { createRequire } from 'node:module';
-import type { DatabaseSync as DatabaseSyncType, SQLInputValue } from 'node:sqlite';
+import { createClient, type Client, type InValue, type Transaction } from '@libsql/client';
 import {
   type ArchivedGame,
   type BotKind,
@@ -28,9 +27,6 @@ import {
   rateGame,
 } from '@hex/shared';
 import type { BoardMode } from '@hex/shared';
-
-// Loaded through require so bundlers/test runners that do not know `node:sqlite` leave it alone.
-const { DatabaseSync } = createRequire(import.meta.url)('node:sqlite') as typeof import('node:sqlite');
 
 const SESSION_DAYS = 30;
 const FRIEND_ALPHABET = 'ABCDEFGHJKLMNPQRSTUVWXYZ23456789'; // no 0/O/1/I
@@ -95,46 +91,91 @@ export interface FinishedGame {
 }
 
 export class AccountsDb {
-  private readonly db: DatabaseSyncType;
+  private readonly db: Client;
+  private readonly singleConnection: boolean;
+  private operationQueue: Promise<void> = Promise.resolve();
+  readonly ready: Promise<void>;
 
-  constructor(path: string) {
-    if (path !== ':memory:') mkdirSync(dirname(path), { recursive: true });
-    this.db = new DatabaseSync(path);
-    this.db.exec('PRAGMA journal_mode = WAL; PRAGMA foreign_keys = ON;');
-    this.migrate();
+  constructor(url: string, authToken?: string) {
+    const databaseUrl = url === ':memory:' ? 'file::memory:' : /^(?:file|libsql|https?):/i.test(url) ? url : pathToFileURL(resolve(url)).href;
+    this.singleConnection = databaseUrl.startsWith('file:');
+    if (databaseUrl.startsWith('file:') && databaseUrl !== 'file::memory:') mkdirSync(dirname(fileURLToPath(databaseUrl)), { recursive: true });
+    this.db = createClient({ url: databaseUrl, ...(authToken ? { authToken } : {}), intMode: 'number' });
+    this.ready = this.migrate();
   }
 
-  close(): void {
-    this.db.close();
-  }
-
-  private run(sql: string, ...args: SQLInputValue[]): void {
-    this.db.prepare(sql).run(...args);
-  }
-  private get(sql: string, ...args: SQLInputValue[]): Row | undefined {
-    return this.db.prepare(sql).get(...args) as Row | undefined;
-  }
-  private all(sql: string, ...args: SQLInputValue[]): Row[] {
-    return this.db.prepare(sql).all(...args) as Row[];
-  }
-  private tx<T>(fn: () => T): T {
-    this.db.exec('BEGIN IMMEDIATE');
+  async close(): Promise<void> {
     try {
-      const out = fn();
-      this.db.exec('COMMIT');
-      return out;
-    } catch (e) {
-      this.db.exec('ROLLBACK');
-      throw e;
+      await this.ready;
+      await this.operationQueue;
+    } finally {
+      this.db.close();
     }
   }
 
-  private migrate(): void {
-    const version = (this.get('PRAGMA user_version') as Row).user_version as number;
+  private async serialize<T>(operation: () => Promise<T>): Promise<T> {
+    if (!this.singleConnection) return operation();
+    let release!: () => void;
+    const previous = this.operationQueue;
+    this.operationQueue = new Promise<void>((resolve) => { release = resolve; });
+    await previous;
+    try {
+      return await operation();
+    } finally {
+      release();
+    }
+  }
+
+  private async run(sql: string, ...args: InValue[]): Promise<void> {
+    await this.ready;
+    await this.serialize(async () => { await this.db.execute({ sql, args }); });
+  }
+  private async get(sql: string, ...args: InValue[]): Promise<Row | undefined> {
+    await this.ready;
+    return this.serialize(async () => (await this.db.execute({ sql, args })).rows[0] as Row | undefined);
+  }
+  private async all(sql: string, ...args: InValue[]): Promise<Row[]> {
+    await this.ready;
+    return this.serialize(async () => (await this.db.execute({ sql, args })).rows as Row[]);
+  }
+  private async runIn(tx: Transaction, sql: string, ...args: InValue[]): Promise<void> {
+    await tx.execute({ sql, args });
+  }
+  private async getIn(tx: Transaction, sql: string, ...args: InValue[]): Promise<Row | undefined> {
+    return (await tx.execute({ sql, args })).rows[0] as Row | undefined;
+  }
+  private async tx<T>(fn: (tx: Transaction) => Promise<T>): Promise<T> {
+    await this.ready;
+    return this.serialize(async () => {
+      const tx = await this.db.transaction('write');
+      try {
+        const out = await fn(tx);
+        await tx.commit();
+        return out;
+      } catch (e) {
+        await tx.rollback();
+        throw e;
+      } finally {
+        tx.close();
+      }
+    });
+  }
+
+  private async migrate(): Promise<void> {
+    await this.db.batch(
+      [
+        'CREATE TABLE IF NOT EXISTS schema_version (version INTEGER NOT NULL)',
+        'INSERT INTO schema_version (version) SELECT 0 WHERE NOT EXISTS (SELECT 1 FROM schema_version)',
+      ],
+      'write',
+    );
+    const versionRows = await this.db.execute('SELECT version FROM schema_version LIMIT 1');
+    const version = Number(versionRows.rows[0]?.version ?? 0);
     if (version < 1) {
-      this.tx(() => {
-        this.db.exec(`
-          CREATE TABLE users (
+      const tx = await this.db.transaction('write');
+      try {
+        await tx.executeMultiple(`
+          CREATE TABLE IF NOT EXISTS users (
             id TEXT PRIMARY KEY,
             identity TEXT NOT NULL UNIQUE,          -- 'google:<sub>' or 'dev:<name>'
             email TEXT NOT NULL,
@@ -147,14 +188,14 @@ export class AccountsDb {
             created_at INTEGER NOT NULL,
             last_seen INTEGER NOT NULL
           );
-          CREATE TABLE sessions (
+          CREATE TABLE IF NOT EXISTS sessions (
             token_hash TEXT PRIMARY KEY,
             user_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
             created_at INTEGER NOT NULL,
             expires_at INTEGER NOT NULL
           );
-          CREATE INDEX sessions_user ON sessions(user_id);
-          CREATE TABLE friendships (
+          CREATE INDEX IF NOT EXISTS sessions_user ON sessions(user_id);
+          CREATE TABLE IF NOT EXISTS friendships (
             user_a TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,   -- always the smaller id
             user_b TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
             status TEXT NOT NULL CHECK (status IN ('pending','accepted')),
@@ -163,7 +204,7 @@ export class AccountsDb {
             PRIMARY KEY (user_a, user_b),
             CHECK (user_a < user_b)
           );
-          CREATE TABLE games (
+          CREATE TABLE IF NOT EXISTS games (
             id TEXT PRIMARY KEY,
             room_code TEXT NOT NULL,
             mode TEXT NOT NULL,
@@ -174,8 +215,8 @@ export class AccountsDb {
             ended_at INTEGER NOT NULL,
             payload BLOB NOT NULL                    -- gzipped ArchivedGame JSON
           );
-          CREATE INDEX games_ended ON games(ended_at);
-          CREATE TABLE game_players (
+          CREATE INDEX IF NOT EXISTS games_ended ON games(ended_at);
+          CREATE TABLE IF NOT EXISTS game_players (
             game_id TEXT NOT NULL REFERENCES games(id) ON DELETE CASCADE,
             player_id TEXT NOT NULL,
             seat INTEGER NOT NULL,
@@ -196,68 +237,80 @@ export class AccountsDb {
             rating_after INTEGER,
             PRIMARY KEY (game_id, player_id)
           );
-          CREATE INDEX game_players_user ON game_players(user_id);
-          PRAGMA user_version = 1;
+          CREATE INDEX IF NOT EXISTS game_players_user ON game_players(user_id);
         `);
-      });
+        await tx.execute('UPDATE schema_version SET version = 1');
+        await tx.commit();
+      } catch (e) {
+        await tx.rollback();
+        throw e;
+      } finally {
+        tx.close();
+      }
     }
   }
 
   // ----------------------------------------------------------------- users
 
-  private newFriendCode(): string {
+  private async newFriendCode(tx: Transaction): Promise<string> {
     for (;;) {
       const code = Array.from({ length: 8 }, () => FRIEND_ALPHABET[randomInt(FRIEND_ALPHABET.length)]).join('');
-      if (!this.get('SELECT 1 FROM users WHERE friend_code = ?', code)) return code;
+      if (!(await this.getIn(tx, 'SELECT 1 FROM users WHERE friend_code = ?', code))) return code;
     }
   }
 
   /** Finds or creates the account for an identity ('google:<sub>' etc). Never overwrites a name the user chose. */
-  upsertUser(identity: string, profile: { email: string; name: string; avatarUrl?: string | null }): UserRow {
-    return this.tx(() => {
-      const existing = this.get('SELECT * FROM users WHERE identity = ?', identity);
+  upsertUser(identity: string, profile: { email: string; name: string; avatarUrl?: string | null }): Promise<UserRow> {
+    return this.tx(async (tx) => {
+      const existing = await this.getIn(tx, 'SELECT * FROM users WHERE identity = ?', identity);
       const now = Date.now();
       if (existing) {
-        this.run('UPDATE users SET email = ?, avatar_url = ?, last_seen = ? WHERE id = ?', profile.email, profile.avatarUrl ?? null, now, existing.id);
-        return this.userById(existing.id)!;
+        await this.runIn(tx, 'UPDATE users SET email = ?, avatar_url = ?, last_seen = ? WHERE id = ?', profile.email, profile.avatarUrl ?? null, now, existing.id);
+        return (await this.userByIdIn(tx, existing.id))!;
       }
       const id = randomUUID();
-      this.run(
+      await this.runIn(
+        tx,
         'INSERT INTO users (id, identity, email, display_name, avatar_url, friend_code, rating, peak_rating, rated_games, created_at, last_seen) VALUES (?,?,?,?,?,?,?,?,0,?,?)',
         id,
         identity,
         profile.email,
         cleanDisplayName(profile.name) ?? 'Player',
         profile.avatarUrl ?? null,
-        this.newFriendCode(),
+        await this.newFriendCode(tx),
         START_RATING,
         START_RATING,
         now,
         now,
       );
-      return this.userById(id)!;
+      return (await this.userByIdIn(tx, id))!;
     });
   }
 
-  userById(id: string): UserRow | null {
-    const r = this.get('SELECT * FROM users WHERE id = ?', id);
+  private async userByIdIn(tx: Transaction, id: string): Promise<UserRow | null> {
+    const r = await this.getIn(tx, 'SELECT * FROM users WHERE id = ?', id);
     return r ? toRow(r) : null;
   }
 
-  userByFriendCode(code: string): UserRow | null {
-    const r = this.get('SELECT * FROM users WHERE friend_code = ?', code.trim().toUpperCase());
+  async userById(id: string): Promise<UserRow | null> {
+    const r = await this.get('SELECT * FROM users WHERE id = ?', id);
     return r ? toRow(r) : null;
   }
 
-  setDisplayName(id: string, name: string): boolean {
+  async userByFriendCode(code: string): Promise<UserRow | null> {
+    const r = await this.get('SELECT * FROM users WHERE friend_code = ?', code.trim().toUpperCase());
+    return r ? toRow(r) : null;
+  }
+
+  async setDisplayName(id: string, name: string): Promise<boolean> {
     const clean = cleanDisplayName(name);
     if (!clean) return false;
-    this.run('UPDATE users SET display_name = ? WHERE id = ?', clean, id);
+    await this.run('UPDATE users SET display_name = ? WHERE id = ?', clean, id);
     return true;
   }
 
-  deleteUser(id: string): void {
-    this.run('DELETE FROM users WHERE id = ?', id);
+  async deleteUser(id: string): Promise<void> {
+    await this.run('DELETE FROM users WHERE id = ?', id);
   }
 
   toPublic(u: UserRow, online = false): PublicUser {
@@ -271,17 +324,17 @@ export class AccountsDb {
   // -------------------------------------------------------------- sessions
 
   /** Returns the raw token (given to the browser once); only its hash is stored. */
-  createSession(userId: string): { token: string; expiresAt: number } {
+  async createSession(userId: string): Promise<{ token: string; expiresAt: number }> {
     const token = randomBytes(32).toString('base64url');
     const now = Date.now();
     const expiresAt = now + SESSION_DAYS * 86_400_000;
-    this.run('INSERT INTO sessions (token_hash, user_id, created_at, expires_at) VALUES (?,?,?,?)', hashToken(token), userId, now, expiresAt);
+    await this.run('INSERT INTO sessions (token_hash, user_id, created_at, expires_at) VALUES (?,?,?,?)', hashToken(token), userId, now, expiresAt);
     return { token, expiresAt };
   }
 
-  userForSession(token: string | undefined | null): UserRow | null {
+  async userForSession(token: string | undefined | null): Promise<UserRow | null> {
     if (!token || token.length > 128) return null;
-    const r = this.get(
+    const r = await this.get(
       'SELECT u.* FROM sessions s JOIN users u ON u.id = s.user_id WHERE s.token_hash = ? AND s.expires_at > ?',
       hashToken(token),
       Date.now(),
@@ -289,12 +342,12 @@ export class AccountsDb {
     return r ? toRow(r) : null;
   }
 
-  deleteSession(token: string): void {
-    this.run('DELETE FROM sessions WHERE token_hash = ?', hashToken(token));
+  async deleteSession(token: string): Promise<void> {
+    await this.run('DELETE FROM sessions WHERE token_hash = ?', hashToken(token));
   }
 
-  purgeExpiredSessions(): void {
-    this.run('DELETE FROM sessions WHERE expires_at <= ?', Date.now());
+  async purgeExpiredSessions(): Promise<void> {
+    await this.run('DELETE FROM sessions WHERE expires_at <= ?', Date.now());
   }
 
   // --------------------------------------------------------------- friends
@@ -303,54 +356,54 @@ export class AccountsDb {
     return a < b ? [a, b] : [b, a];
   }
 
-  friendStatus(me: string, other: string): FriendStatus | 'none' {
+  async friendStatus(me: string, other: string): Promise<FriendStatus | 'none'> {
     if (me === other) return 'none';
     const [a, b] = this.pair(me, other);
-    const r = this.get('SELECT * FROM friendships WHERE user_a = ? AND user_b = ?', a, b);
+    const r = await this.get('SELECT * FROM friendships WHERE user_a = ? AND user_b = ?', a, b);
     if (!r) return 'none';
     if (r.status === 'accepted') return 'friend';
     return r.requested_by === me ? 'outgoing' : 'incoming';
   }
 
   /** Sends a request, or accepts straight away if they had already asked you. */
-  requestFriend(me: string, other: string): { ok: true; status: FriendStatus } | { ok: false; error: string } {
+  async requestFriend(me: string, other: string): Promise<{ ok: true; status: FriendStatus } | { ok: false; error: string }> {
     if (me === other) return { ok: false, error: "You can't add yourself" };
-    if (!this.userById(other)) return { ok: false, error: 'No such player' };
-    return this.tx(() => {
+    if (!(await this.userById(other))) return { ok: false, error: 'No such player' };
+    return this.tx(async (tx) => {
       const [a, b] = this.pair(me, other);
-      const r = this.get('SELECT * FROM friendships WHERE user_a = ? AND user_b = ?', a, b);
+      const r = await this.getIn(tx, 'SELECT * FROM friendships WHERE user_a = ? AND user_b = ?', a, b);
       if (r?.status === 'accepted') return { ok: false as const, error: 'You are already friends' };
       if (r && r.requested_by === me) return { ok: false as const, error: 'Request already sent' };
       if (r) {
-        this.run("UPDATE friendships SET status = 'accepted' WHERE user_a = ? AND user_b = ?", a, b);
+        await this.runIn(tx, "UPDATE friendships SET status = 'accepted' WHERE user_a = ? AND user_b = ?", a, b);
         return { ok: true as const, status: 'friend' as const };
       }
-      this.run("INSERT INTO friendships (user_a, user_b, status, requested_by, created_at) VALUES (?,?, 'pending', ?, ?)", a, b, me, Date.now());
+      await this.runIn(tx, "INSERT INTO friendships (user_a, user_b, status, requested_by, created_at) VALUES (?,?, 'pending', ?, ?)", a, b, me, Date.now());
       return { ok: true as const, status: 'outgoing' as const };
     });
   }
 
   /** Accept or decline a request someone sent you. */
-  respondToFriend(me: string, other: string, accept: boolean): boolean {
+  async respondToFriend(me: string, other: string, accept: boolean): Promise<boolean> {
     const [a, b] = this.pair(me, other);
-    const r = this.get('SELECT * FROM friendships WHERE user_a = ? AND user_b = ?', a, b);
+    const r = await this.get('SELECT * FROM friendships WHERE user_a = ? AND user_b = ?', a, b);
     if (!r || r.status !== 'pending' || r.requested_by === me) return false;
-    if (accept) this.run("UPDATE friendships SET status = 'accepted' WHERE user_a = ? AND user_b = ?", a, b);
-    else this.run('DELETE FROM friendships WHERE user_a = ? AND user_b = ?', a, b);
+    if (accept) await this.run("UPDATE friendships SET status = 'accepted' WHERE user_a = ? AND user_b = ?", a, b);
+    else await this.run('DELETE FROM friendships WHERE user_a = ? AND user_b = ?', a, b);
     return true;
   }
 
   /** Unfriend, or withdraw your own pending request. */
-  removeFriend(me: string, other: string): boolean {
+  async removeFriend(me: string, other: string): Promise<boolean> {
     const [a, b] = this.pair(me, other);
-    const r = this.get('SELECT * FROM friendships WHERE user_a = ? AND user_b = ?', a, b);
+    const r = await this.get('SELECT * FROM friendships WHERE user_a = ? AND user_b = ?', a, b);
     if (!r || (r.status === 'pending' && r.requested_by !== me)) return false;
-    this.run('DELETE FROM friendships WHERE user_a = ? AND user_b = ?', a, b);
+    await this.run('DELETE FROM friendships WHERE user_a = ? AND user_b = ?', a, b);
     return true;
   }
 
-  listFriends(me: string, online: (id: string) => boolean): FriendEntry[] {
-    const rows = this.all(
+  async listFriends(me: string, online: (id: string) => boolean): Promise<FriendEntry[]> {
+    const rows = await this.all(
       `SELECT f.status, f.requested_by, f.created_at AS since, u.*
          FROM friendships f
          JOIN users u ON u.id = CASE WHEN f.user_a = ?1 THEN f.user_b ELSE f.user_a END
@@ -372,13 +425,13 @@ export class AccountsDb {
    * Bots count as fixed-rating opponents; guests are rated opponents at the starting rating
    * whose own rating is not tracked.
    */
-  finishGame(g: FinishedGame): { gameId: string; ratings: Record<PlayerId, RatingChange> } {
-    return this.tx(() => {
+  finishGame(g: FinishedGame): Promise<{ gameId: string; ratings: Record<PlayerId, RatingChange> }> {
+    return this.tx(async (tx) => {
       const gameId = randomUUID();
       const card = (id: PlayerId): Scorecard | undefined => g.scorecards.find((c) => c.playerId === id);
       const users = new Map<string, UserRow>();
       for (const s of g.seats) if (s.userId) {
-        const u = this.userById(s.userId);
+        const u = await this.userByIdIn(tx, s.userId);
         if (u) users.set(s.userId, u);
       }
       const entrants: Entrant[] = g.seats.map((s) => {
@@ -402,7 +455,8 @@ export class AccountsDb {
       };
       const winnerName = g.seats.find((s) => s.playerId === g.winner)?.name ?? null;
       const archive = g.archive(ratings, gameId);
-      this.run(
+      await this.runIn(
+        tx,
         'INSERT INTO games (id, room_code, mode, turns, players, winner_name, started_at, ended_at, payload) VALUES (?,?,?,?,?,?,?,?,?)',
         gameId,
         g.roomCode,
@@ -420,7 +474,8 @@ export class AccountsDb {
         const types: Record<string, number> = {};
         for (const m of g.mistakes[s.playerId] ?? []) types[m.type] = (types[m.type] ?? 0) + 1;
         const ps = g.stats.players.find((p) => p.playerId === s.playerId);
-        this.run(
+        await this.runIn(
+          tx,
           'INSERT INTO game_players (game_id, player_id, seat, user_id, name, bot_kind, final_vp, place, won, score, components, mistakes, mistake_types, income_actual, income_expected, rated, rating_before, rating_after) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)',
           gameId,
           s.playerId,
@@ -442,7 +497,7 @@ export class AccountsDb {
           r.rated ? r.after : null,
         );
         if (r.rated && s.userId) {
-          this.run('UPDATE users SET rating = ?, peak_rating = MAX(peak_rating, ?), rated_games = rated_games + 1 WHERE id = ?', r.after, r.after, s.userId);
+          await this.runIn(tx, 'UPDATE users SET rating = ?, peak_rating = MAX(peak_rating, ?), rated_games = rated_games + 1 WHERE id = ?', r.after, r.after, s.userId);
         }
       }
       return { gameId, ratings };
@@ -450,10 +505,10 @@ export class AccountsDb {
   }
 
   /** The stored game, but only for someone who played in it. */
-  archivedGame(gameId: string, userId: string): ArchivedGame | null {
-    const played = this.get('SELECT 1 FROM game_players WHERE game_id = ? AND user_id = ?', gameId, userId);
+  async archivedGame(gameId: string, userId: string): Promise<ArchivedGame | null> {
+    const played = await this.get('SELECT 1 FROM game_players WHERE game_id = ? AND user_id = ?', gameId, userId);
     if (!played) return null;
-    const r = this.get('SELECT payload FROM games WHERE id = ?', gameId);
+    const r = await this.get('SELECT payload FROM games WHERE id = ?', gameId);
     if (!r) return null;
     return JSON.parse(gunzipSync(r.payload as Uint8Array).toString('utf8')) as ArchivedGame;
   }
@@ -479,22 +534,22 @@ export class AccountsDb {
     };
   }
 
-  gamesFor(userId: string, opts: { limit?: number; offset?: number; mode?: string; result?: string } = {}): { games: GameSummary[]; total: number } {
+  async gamesFor(userId: string, opts: { limit?: number; offset?: number; mode?: string; result?: string } = {}): Promise<{ games: GameSummary[]; total: number }> {
     const where = ['gp.user_id = ?'];
-    const args: SQLInputValue[] = [userId];
+    const args: InValue[] = [userId];
     if (opts.mode === 'standard' || opts.mode === 'extended') (where.push('g.mode = ?'), args.push(opts.mode));
     if (opts.result === 'won') where.push('gp.won = 1');
     if (opts.result === 'lost') where.push('gp.won = 0');
     const from = `FROM game_players gp JOIN games g ON g.id = gp.game_id WHERE ${where.join(' AND ')}`;
-    const total = (this.get(`SELECT COUNT(*) AS n ${from}`, ...args) as Row).n as number;
+    const total = (await this.get(`SELECT COUNT(*) AS n ${from}`, ...args))!.n as number;
     const limit = Math.max(1, Math.min(100, Math.floor(opts.limit ?? 20)));
     const offset = Math.max(0, Math.floor(opts.offset ?? 0));
-    const rows = this.all(`SELECT g.id, g.room_code, g.mode, g.turns, g.players, g.winner_name, g.ended_at, gp.* ${from} ORDER BY g.ended_at DESC, g.id LIMIT ? OFFSET ?`, ...args, limit, offset);
+    const rows = await this.all(`SELECT g.id, g.room_code, g.mode, g.turns, g.players, g.winner_name, g.ended_at, gp.* ${from} ORDER BY g.ended_at DESC, g.id LIMIT ? OFFSET ?`, ...args, limit, offset);
     return { games: rows.map((r) => this.summary(r)), total };
   }
 
-  statsFor(userId: string): StatsSummary {
-    const rows = this.all('SELECT gp.*, g.mode FROM game_players gp JOIN games g ON g.id = gp.game_id WHERE gp.user_id = ?', userId);
+  async statsFor(userId: string): Promise<StatsSummary> {
+    const rows = await this.all('SELECT gp.*, g.mode FROM game_players gp JOIN games g ON g.id = gp.game_id WHERE gp.user_id = ?', userId);
     const n = rows.length;
     const keys = ['openingPlacement', 'resourceEfficiency', 'boardTempo', 'tradingEconomy', 'luckAdjusted'] as const;
     const components = Object.fromEntries(keys.map((k) => [k, 0])) as Record<(typeof keys)[number], number>;
@@ -520,8 +575,8 @@ export class AccountsDb {
     return { games: n, wins, winRate: n ? wins / n : 0, avgPlace: avg(place), avgScore: avg(score), bestScore: best, avgVP: avg(vp), avgMistakes: avg(mistakes), components, diceLuck: avg(luck), byMode, mistakeTypes };
   }
 
-  ratingHistory(userId: string, limit = 200): RatingPoint[] {
-    const rows = this.all(
+  async ratingHistory(userId: string, limit = 200): Promise<RatingPoint[]> {
+    const rows = await this.all(
       `SELECT gp.game_id, g.ended_at, gp.rating_after, gp.rating_before FROM game_players gp JOIN games g ON g.id = gp.game_id
         WHERE gp.user_id = ? AND gp.rated = 1 ORDER BY g.ended_at DESC LIMIT ?`,
       userId,

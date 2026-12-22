@@ -27,20 +27,23 @@ function finishedGame(seats: { userId: string | null; name: string; botKind?: 'e
 
 describe('accounts database', () => {
   let db: AccountsDb;
-  beforeEach(() => void (db = new AccountsDb(':memory:')));
-  afterEach(() => db.close());
+  beforeEach(async () => {
+    db = new AccountsDb(':memory:');
+    await db.ready;
+  });
+  afterEach(async () => db.close());
   const user = (n: string) => db.upsertUser(`dev:${n}`, { email: `${n}@x.test`, name: n });
 
-  it('creates an account once per identity, starting at 800, and never clobbers a chosen name', () => {
-    const a = user('alice');
+  it('creates an account once per identity, starting at 800, and never clobbers a chosen name', async () => {
+    const a = await user('alice');
     expect(a).toMatchObject({ rating: START_RATING, peakRating: START_RATING, ratedGames: 0, displayName: 'alice' });
     expect(a.friendCode).toMatch(/^[A-HJ-NP-Z2-9]{8}$/);
-    expect(db.setDisplayName(a.id, '  Alice   the Great ')).toBe(true);
-    const again = db.upsertUser('dev:alice', { email: 'new@x.test', name: 'Other Name' });
+    expect(await db.setDisplayName(a.id, '  Alice   the Great ')).toBe(true);
+    const again = await db.upsertUser('dev:alice', { email: 'new@x.test', name: 'Other Name' });
     expect(again.id).toBe(a.id);
     expect(again.displayName).toBe('Alice the Great');
     expect(again.email).toBe('new@x.test');
-    expect(user('bob').friendCode).not.toBe(a.friendCode);
+    expect((await user('bob')).friendCode).not.toBe(a.friendCode);
   });
 
   it('cleans display names', () => {
@@ -50,77 +53,77 @@ describe('accounts database', () => {
     expect(cleanDisplayName('x'.repeat(80))).toHaveLength(24);
   });
 
-  it('stores only a hash of the session token, and expires it', () => {
-    const a = user('alice');
-    const { token } = db.createSession(a.id);
-    expect(db.userForSession(token)?.id).toBe(a.id);
-    expect(db.userForSession(token + 'x')).toBeNull();
-    expect(db.userForSession(undefined)).toBeNull();
-    const rows = (db as any).db.prepare('SELECT * FROM sessions').all();
+  it('stores only a hash of the session token, and expires it', async () => {
+    const a = await user('alice');
+    const { token } = await db.createSession(a.id);
+    expect((await db.userForSession(token))?.id).toBe(a.id);
+    expect(await db.userForSession(token + 'x')).toBeNull();
+    expect(await db.userForSession(undefined)).toBeNull();
+    const rows = (await (db as any).db.execute('SELECT * FROM sessions')).rows;
     expect(JSON.stringify(rows)).not.toContain(token);
     expect(rows[0].token_hash).toBe(hashToken(token));
-    (db as any).db.prepare('UPDATE sessions SET expires_at = ?').run(Date.now() - 1);
-    expect(db.userForSession(token)).toBeNull();
-    db.purgeExpiredSessions();
-    expect((db as any).db.prepare('SELECT COUNT(*) n FROM sessions').get().n).toBe(0);
-    const t2 = db.createSession(a.id).token;
-    db.deleteSession(t2);
-    expect(db.userForSession(t2)).toBeNull();
+    await (db as any).db.execute({ sql: 'UPDATE sessions SET expires_at = ?', args: [Date.now() - 1] });
+    expect(await db.userForSession(token)).toBeNull();
+    await db.purgeExpiredSessions();
+    expect((await (db as any).db.execute('SELECT COUNT(*) AS n FROM sessions')).rows[0].n).toBe(0);
+    const t2 = (await db.createSession(a.id)).token;
+    await db.deleteSession(t2);
+    expect(await db.userForSession(t2)).toBeNull();
   });
 
-  it('runs friend requests: send, accept, decline, withdraw, unfriend, and mutual requests', () => {
-    const [a, b, c] = ['a1', 'b1', 'c1'].map(user);
-    expect(db.requestFriend(a.id, a.id)).toMatchObject({ ok: false });
-    expect(db.requestFriend(a.id, 'nope')).toMatchObject({ ok: false });
-    expect(db.requestFriend(a.id, b.id)).toEqual({ ok: true, status: 'outgoing' });
-    expect(db.requestFriend(a.id, b.id)).toMatchObject({ ok: false, error: 'Request already sent' });
-    expect(db.friendStatus(a.id, b.id)).toBe('outgoing');
-    expect(db.friendStatus(b.id, a.id)).toBe('incoming');
-    expect(db.respondToFriend(a.id, b.id, true)).toBe(false); // you cannot accept your own request
-    expect(db.respondToFriend(b.id, a.id, true)).toBe(true);
-    expect(db.friendStatus(a.id, b.id)).toBe('friend');
-    expect(db.requestFriend(b.id, a.id)).toMatchObject({ ok: false, error: 'You are already friends' });
+  it('runs friend requests: send, accept, decline, withdraw, unfriend, and mutual requests', async () => {
+    const [a, b, c] = await Promise.all(['a1', 'b1', 'c1'].map(user));
+    expect(await db.requestFriend(a.id, a.id)).toMatchObject({ ok: false });
+    expect(await db.requestFriend(a.id, 'nope')).toMatchObject({ ok: false });
+    expect(await db.requestFriend(a.id, b.id)).toEqual({ ok: true, status: 'outgoing' });
+    expect(await db.requestFriend(a.id, b.id)).toMatchObject({ ok: false, error: 'Request already sent' });
+    expect(await db.friendStatus(a.id, b.id)).toBe('outgoing');
+    expect(await db.friendStatus(b.id, a.id)).toBe('incoming');
+    expect(await db.respondToFriend(a.id, b.id, true)).toBe(false); // you cannot accept your own request
+    expect(await db.respondToFriend(b.id, a.id, true)).toBe(true);
+    expect(await db.friendStatus(a.id, b.id)).toBe('friend');
+    expect(await db.requestFriend(b.id, a.id)).toMatchObject({ ok: false, error: 'You are already friends' });
     // decline
-    db.requestFriend(c.id, a.id);
-    expect(db.respondToFriend(a.id, c.id, false)).toBe(true);
-    expect(db.friendStatus(a.id, c.id)).toBe('none');
+    await db.requestFriend(c.id, a.id);
+    expect(await db.respondToFriend(a.id, c.id, false)).toBe(true);
+    expect(await db.friendStatus(a.id, c.id)).toBe('none');
     // withdraw, and mutual requests become friendship
-    db.requestFriend(c.id, a.id);
-    expect(db.removeFriend(a.id, c.id)).toBe(false); // not yours to withdraw
-    expect(db.removeFriend(c.id, a.id)).toBe(true);
-    db.requestFriend(c.id, a.id);
-    expect(db.requestFriend(a.id, c.id)).toEqual({ ok: true, status: 'friend' });
-    expect(db.listFriends(a.id, (id) => id === b.id).map((f) => [f.user.displayName, f.status, f.user.online])).toEqual([['b1', 'friend', true], ['c1', 'friend', false]]);
-    expect(db.removeFriend(a.id, b.id)).toBe(true);
-    expect(db.listFriends(b.id, () => false)).toEqual([]);
+    await db.requestFriend(c.id, a.id);
+    expect(await db.removeFriend(a.id, c.id)).toBe(false); // not yours to withdraw
+    expect(await db.removeFriend(c.id, a.id)).toBe(true);
+    await db.requestFriend(c.id, a.id);
+    expect(await db.requestFriend(a.id, c.id)).toEqual({ ok: true, status: 'friend' });
+    expect((await db.listFriends(a.id, (id) => id === b.id)).map((f) => [f.user.displayName, f.status, f.user.online])).toEqual([['b1', 'friend', true], ['c1', 'friend', false]]);
+    expect(await db.removeFriend(a.id, b.id)).toBe(true);
+    expect(await db.listFriends(b.id, () => false)).toEqual([]);
   });
 
-  it('rates a finished game, archives it, and keeps bots and guests out of the ratings', () => {
-    const [a, b] = [user('ann'), user('ben')];
+  it('rates a finished game, archives it, and keeps bots and guests out of the ratings', async () => {
+    const [a, b] = await Promise.all([user('ann'), user('ben')]);
     const g = finishedGame([{ userId: a.id, name: 'ann' }, { userId: b.id, name: 'ben' }, { userId: null, name: 'Guest' }, { userId: null, name: 'Bot', botKind: 'medium' }]);
-    const { gameId, ratings } = db.finishGame(g);
+    const { gameId, ratings } = await db.finishGame(g);
     expect(Object.values(ratings).filter((r) => r.rated)).toHaveLength(2);
     expect(ratings.p3).toMatchObject({ rated: false, delta: 0 });
     expect(ratings.p4).toMatchObject({ rated: false, before: 1000, after: 1000 }); // medium bot's fixed rating
-    const ua = db.userById(a.id)!;
+    const ua = (await db.userById(a.id))!;
     expect(ua.rating).toBe(ratings.p1.after);
     expect(ua.ratedGames).toBe(1);
     expect(ua.peakRating).toBeGreaterThanOrEqual(START_RATING);
-    const ub = db.userById(b.id)!;
+    const ub = (await db.userById(b.id))!;
     expect(ub.rating).toBe(ratings.p2.after);
 
-    const history = db.gamesFor(a.id);
+    const history = await db.gamesFor(a.id);
     expect(history.total).toBe(1);
     expect(history.games[0]).toMatchObject({ id: gameId, players: 4, rated: true, ratingBefore: START_RATING, ratingAfter: ua.rating, ratingDelta: ratings.p1.delta, roomCode: 'ABCDE' });
     expect(history.games[0].place).toBeGreaterThanOrEqual(1);
     expect(history.games[0].winnerName).toBe(g.seats.find((s) => s.playerId === g.winner)!.name);
-    expect(db.ratingHistory(a.id)).toEqual([{ gameId, at: expect.any(Number), rating: ua.rating, delta: ratings.p1.delta }]);
+    expect(await db.ratingHistory(a.id)).toEqual([{ gameId, at: expect.any(Number), rating: ua.rating, delta: ratings.p1.delta }]);
   });
 
-  it('computes stats across games, and filters the archive', () => {
-    const a = user('ann');
-    for (let i = 0; i < 3; i++) db.finishGame(finishedGame([{ userId: a.id, name: 'ann' }, { userId: null, name: 'B1', botKind: 'easy' }, { userId: null, name: 'B2', botKind: 'easy' }], 40 + i));
-    const st = db.statsFor(a.id);
+  it('computes stats across games, and filters the archive', async () => {
+    const a = await user('ann');
+    for (let i = 0; i < 3; i++) await db.finishGame(finishedGame([{ userId: a.id, name: 'ann' }, { userId: null, name: 'B1', botKind: 'easy' }, { userId: null, name: 'B2', botKind: 'easy' }], 40 + i));
+    const st = await db.statsFor(a.id);
     expect(st.games).toBe(3);
     expect(st.wins).toBeLessThanOrEqual(3);
     expect(st.winRate).toBeCloseTo(st.wins / 3);
@@ -128,37 +131,37 @@ describe('accounts database', () => {
     expect(Object.keys(st.components)).toEqual(['openingPlacement', 'resourceEfficiency', 'boardTempo', 'tradingEconomy', 'luckAdjusted']);
     expect(st.byMode.standard.games).toBe(3);
     expect(st.byMode.extended.games).toBe(0);
-    expect(db.gamesFor(a.id, { limit: 2 })).toMatchObject({ total: 3, games: expect.any(Array) });
-    expect(db.gamesFor(a.id, { limit: 2 }).games).toHaveLength(2);
-    expect(db.gamesFor(a.id, { limit: 2, offset: 2 }).games).toHaveLength(1);
-    expect(db.gamesFor(a.id, { mode: 'extended' }).total).toBe(0);
-    expect(db.gamesFor(a.id, { result: 'won' }).total + db.gamesFor(a.id, { result: 'lost' }).total).toBe(3);
-    expect(db.statsFor(user('nobody').id)).toMatchObject({ games: 0, winRate: 0, avgScore: 0 });
+    expect(await db.gamesFor(a.id, { limit: 2 })).toMatchObject({ total: 3, games: expect.any(Array) });
+    expect((await db.gamesFor(a.id, { limit: 2 })).games).toHaveLength(2);
+    expect((await db.gamesFor(a.id, { limit: 2, offset: 2 })).games).toHaveLength(1);
+    expect((await db.gamesFor(a.id, { mode: 'extended' })).total).toBe(0);
+    expect((await db.gamesFor(a.id, { result: 'won' })).total + (await db.gamesFor(a.id, { result: 'lost' })).total).toBe(3);
+    expect(await db.statsFor((await user('nobody')).id)).toMatchObject({ games: 0, winRate: 0, avgScore: 0 });
   });
 
-  it('only shows an archived game to someone who played in it', () => {
-    const [a, b, outsider] = [user('ann'), user('ben'), user('zed')];
-    const { gameId } = db.finishGame(finishedGame([{ userId: a.id, name: 'ann' }, { userId: b.id, name: 'ben' }, { userId: null, name: 'Bot', botKind: 'easy' }]));
-    const g = db.archivedGame(gameId, a.id)!;
+  it('only shows an archived game to someone who played in it', async () => {
+    const [a, b, outsider] = await Promise.all([user('ann'), user('ben'), user('zed')]);
+    const { gameId } = await db.finishGame(finishedGame([{ userId: a.id, name: 'ann' }, { userId: b.id, name: 'ben' }, { userId: null, name: 'Bot', botKind: 'easy' }]));
+    const g = (await db.archivedGame(gameId, a.id))!;
     expect(g.over.scorecards).toHaveLength(3);
     expect(g.board.hexes).toHaveLength(19);
     expect(g.accounts).toEqual({ p1: a.id, p2: b.id, p3: null });
-    expect(db.archivedGame(gameId, b.id)).not.toBeNull();
-    expect(db.archivedGame(gameId, outsider.id)).toBeNull();
-    expect(db.archivedGame('00000000-0000-0000-0000-000000000000', a.id)).toBeNull();
+    expect(await db.archivedGame(gameId, b.id)).not.toBeNull();
+    expect(await db.archivedGame(gameId, outsider.id)).toBeNull();
+    expect(await db.archivedGame('00000000-0000-0000-0000-000000000000', a.id)).toBeNull();
   });
 
-  it("deleting an account removes their data but keeps other players' game records", () => {
-    const [a, b] = [user('ann'), user('ben')];
-    const { gameId } = db.finishGame(finishedGame([{ userId: a.id, name: 'ann' }, { userId: b.id, name: 'ben' }, { userId: null, name: 'Bot', botKind: 'easy' }]));
-    db.createSession(a.id);
-    db.requestFriend(a.id, b.id);
-    db.deleteUser(a.id);
-    expect(db.userById(a.id)).toBeNull();
-    expect(db.listFriends(b.id, () => false)).toEqual([]);
-    expect(db.gamesFor(b.id).total).toBe(1);
-    expect(db.archivedGame(gameId, b.id)).not.toBeNull();
-    expect((db as any).db.prepare('SELECT COUNT(*) n FROM sessions').get().n).toBe(0);
+  it("deleting an account removes their data but keeps other players' game records", async () => {
+    const [a, b] = await Promise.all([user('ann'), user('ben')]);
+    const { gameId } = await db.finishGame(finishedGame([{ userId: a.id, name: 'ann' }, { userId: b.id, name: 'ben' }, { userId: null, name: 'Bot', botKind: 'easy' }]));
+    await db.createSession(a.id);
+    await db.requestFriend(a.id, b.id);
+    await db.deleteUser(a.id);
+    expect(await db.userById(a.id)).toBeNull();
+    expect(await db.listFriends(b.id, () => false)).toEqual([]);
+    expect((await db.gamesFor(b.id)).total).toBe(1);
+    expect(await db.archivedGame(gameId, b.id)).not.toBeNull();
+    expect((await (db as any).db.execute('SELECT COUNT(*) AS n FROM sessions')).rows[0].n).toBe(0);
   });
 });
 
@@ -439,7 +442,7 @@ describe('a signed-in game', () => {
     const { over } = await playToEnd(null, 'Guesty');
     expect(over.ratings?.p1?.rated ?? false).toBe(false);
     expect(over.scorecards).toHaveLength(3); // the analysis still works for guests
-    expect((server.db as any).db.prepare('SELECT COUNT(*) n FROM game_players WHERE user_id IS NOT NULL').get().n).toBe(0);
+    expect((await (server.db as any).db.execute('SELECT COUNT(*) AS n FROM game_players WHERE user_id IS NOT NULL')).rows[0].n).toBe(0);
   }, 90_000);
 
   it('does not let one account take two seats in a room', async () => {
