@@ -68,7 +68,7 @@ export class Room {
   lastActivity = Date.now();
   startedAt = 0;
   /** Set by the manager when accounts are on: saves the game and returns rating changes. */
-  hooks: { finished?: (g: FinishedGame) => { gameId: string; ratings: Record<string, RatingChange> } | null } = {};
+  hooks: { finished?: (g: FinishedGame) => Promise<{ gameId: string; ratings: Record<string, RatingChange> } | null> } = {};
   private saved: { gameId: string; ratings: Record<string, RatingChange> } | null = null;
   /** Set if a bot could not produce a legal move; the game is stuck and the room should be inspected. */
   stalled: string | null = null;
@@ -479,17 +479,18 @@ export class Room {
       console.error(`[room ${this.code}] analytics failed`, e);
       this.results = { winner: state.winner, turns: state.turn, scorecards: [], mistakes: {}, stats: { rolls: 0, diceCounts: Array(13).fill(0), diceExpected: Array(13).fill(0), players: [] }, awards: [], replay: buildReplay(state) };
     }
-    this.saveGame(state);
-    this.broadcastRoom();
-    for (const s of this.seats) if (s.kind === 'human') this.sendOver(s);
+    void this.saveGame(state).then(() => {
+      this.broadcastRoom();
+      for (const s of this.seats) if (s.kind === 'human') this.sendOver(s);
+    });
   }
 
   /** Stores the finished game and applies ratings. A storage failure must never break the game. */
-  private saveGame(state: GameState): void {
+  private async saveGame(state: GameState): Promise<void> {
     const results = this.results;
     if (!this.hooks.finished || !results || results.scorecards.length === 0) return;
     try {
-      this.saved = this.hooks.finished({
+      this.saved = await this.hooks.finished({
         roomCode: this.code,
         mode: this.mode,
         startedAt: this.startedAt,

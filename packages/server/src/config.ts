@@ -21,8 +21,12 @@ export interface GoogleConfig {
 
 export interface ServerConfig extends RoomSettings {
   turnLimits: TurnLimits;
-  /** SQLite file for accounts and the game archive. Null turns accounts off (guest play only). */
+  /** Local SQLite-compatible database path, used when no hosted URL is configured. */
   databasePath: string | null;
+  /** Hosted SQLite-compatible database URL. Null uses databasePath. */
+  databaseUrl: string | null;
+  /** Authentication token for the hosted database. */
+  databaseAuthToken: string | null;
   /** Where the browser goes after signing in. */
   clientUrl: string;
   /** This server's own public URL; Google redirects back to `${publicUrl}/auth/google/callback`. */
@@ -48,6 +52,8 @@ export const DEFAULT_CONFIG: ServerConfig = {
   maxRooms: 500,
   turnLimits: DEFAULT_TURN_LIMITS,
   databasePath: null,
+  databaseUrl: null,
+  databaseAuthToken: null,
   clientUrl: 'http://localhost:5173',
   publicUrl: 'http://localhost:3001',
   google: null,
@@ -77,12 +83,19 @@ const int = (v: string | undefined, fallback: number): number => {
 export function loadConfig(env: Record<string, string | undefined> = process.env): ServerConfig {
   const d = DEFAULT_CONFIG;
   const port = int(env.PORT, d.port);
+  const databaseUrl = env.TURSO_DATABASE_URL?.trim() || null;
+  const databaseAuthToken = env.TURSO_AUTH_TOKEN?.trim() || null;
+  if (Boolean(databaseUrl) !== Boolean(databaseAuthToken)) {
+    throw new Error('TURSO_DATABASE_URL and TURSO_AUTH_TOKEN must both be set');
+  }
   const google = env.GOOGLE_CLIENT_ID && env.GOOGLE_CLIENT_SECRET ? { clientId: env.GOOGLE_CLIENT_ID, clientSecret: env.GOOGLE_CLIENT_SECRET } : null;
   const publicUrl = (env.PUBLIC_URL ?? `http://localhost:${port}`).replace(/\/$/, '');
   return {
     ...d,
     port,
     databasePath: env.DATABASE_PATH === undefined ? 'data/hex.db' : env.DATABASE_PATH === '' ? null : env.DATABASE_PATH,
+    databaseUrl,
+    databaseAuthToken,
     clientUrl: (env.CLIENT_URL ?? d.clientUrl).replace(/\/$/, ''),
     publicUrl,
     google,

@@ -46,7 +46,7 @@ function installBrowserFetch(): void {
 }
 
 /** Saves a real finished bot game for a user, like a room does when a game ends. */
-function playedGame(db: any, userId: string, seed: number, otherUser: string | null = null) {
+async function playedGame(db: any, userId: string, seed: number, otherUser: string | null = null) {
   const ids = ['p1', 'p2', 'p3'];
   const bots = Object.fromEntries(ids.map((id, i) => [id, createBot(i === 0 ? 'medium' : 'easy', i + 7)]));
   const s = playGame(createGame({ players: ids.map((id) => ({ id, name: id })), seed }), bots);
@@ -108,7 +108,7 @@ describe('account screens', () => {
 
   it('after a game: shows the new rating, the chart, stats and the game in the list', async () => {
     const me = store.getState().account.user;
-    const { gameId, ratings } = playedGame(server.db, me.id, 31);
+    const { gameId, ratings } = await playedGame(server.db, me.id, 31);
     render(<pages.DashboardPage />);
     await screen.findByText(/Welcome back/);
     const now = 800 + ratings.p1.delta;
@@ -124,7 +124,7 @@ describe('account screens', () => {
 
   it('lists the archive, filters it, and reopens a game with its scorecard, mistakes and rating change', async () => {
     const me = store.getState().account.user;
-    playedGame(server.db, me.id, 32);
+    await playedGame(server.db, me.id, 32);
     render(<pages.ArchivePage />);
     await screen.findByText(/2 games/);
     expect(screen.getAllByRole('link', { name: /Open game from/ })).toHaveLength(2);
@@ -132,7 +132,7 @@ describe('account screens', () => {
     await screen.findByText(/No games match these filters/);
     cleanup();
 
-    const { games } = server.db.gamesFor(me.id);
+    const { games } = await server.db.gamesFor(me.id);
     render(<pages.ArchivedGamePage id={games[0].id} />);
     await screen.findByText('Post-game scorecard');
     expect(screen.getAllByRole('tab')).toHaveLength(4); // 3 players + summary
@@ -148,9 +148,9 @@ describe('account screens', () => {
   it('adds a friend by code, accepts a request, lists friends and removes one', async () => {
     const me = store.getState().account.user;
     const db = server.db;
-    const zed = db.upsertUser('dev:zed', { email: 'zed@dev.local', name: 'Zed' });
-    const amy = db.upsertUser('dev:amy', { email: 'amy@dev.local', name: 'Amy' });
-    db.requestFriend(amy.id, me.id); // Amy asks me
+    const zed = await db.upsertUser('dev:zed', { email: 'zed@dev.local', name: 'Zed' });
+    const amy = await db.upsertUser('dev:amy', { email: 'amy@dev.local', name: 'Amy' });
+    await db.requestFriend(amy.id, me.id); // Amy asks me
 
     render(<pages.FriendsPage />);
     await screen.findByText(/Requests \(1\)/);
@@ -173,8 +173,8 @@ describe('account screens', () => {
     fireEvent.click(within(screen.getByText('Amy').closest('li')).getByRole('button', { name: 'Accept' }));
     await screen.findByText(/You and Amy are now friends/);
     await screen.findByText(/Friends \(1\)/);
-    expect(db.friendStatus(me.id, amy.id)).toBe('friend');
-    expect(db.friendStatus(me.id, zed.id)).toBe('outgoing');
+    expect(await db.friendStatus(me.id, amy.id)).toBe('friend');
+    expect(await db.friendStatus(me.id, zed.id)).toBe('outgoing');
     // Friends show a rating and link to their profile.
     expect(screen.getAllByRole('link', { name: /Amy/ })[0].getAttribute('href')).toBe(`#/profile/${amy.id}`);
   });
@@ -182,8 +182,8 @@ describe('account screens', () => {
   it("shows another player's profile with the right friend button, and never their email", async () => {
     const db = server.db;
     const me = store.getState().account.user;
-    const stranger = db.upsertUser('dev:stranger', { email: 'stranger@dev.local', name: 'Stranger' });
-    playedGame(db, stranger.id, 33, null);
+    const stranger = await db.upsertUser('dev:stranger', { email: 'stranger@dev.local', name: 'Stranger' });
+    await playedGame(db, stranger.id, 33, null);
     render(<pages.ProfilePage id={stranger.id} />);
     await screen.findByRole('heading', { name: 'Stranger' });
     expect(screen.getByRole('button', { name: '+ Add friend' })).toBeTruthy();
@@ -193,7 +193,7 @@ describe('account screens', () => {
     expect(screen.queryByRole('link', { name: /Open game from/ })).toBeNull();
     fireEvent.click(screen.getByRole('button', { name: '+ Add friend' }));
     await screen.findByRole('button', { name: /Request sent/ });
-    expect(db.friendStatus(me.id, stranger.id)).toBe('outgoing');
+    expect(await db.friendStatus(me.id, stranger.id)).toBe('outgoing');
   });
 
   it('lets you rename yourself on your own profile and validates the name', async () => {
