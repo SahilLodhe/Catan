@@ -128,6 +128,10 @@ export interface TutorialProgress {
   runs: Record<string, TutorialRun>;
 }
 
+export function hasCompletedAllTutorials(progress: TutorialProgress): boolean {
+  return TUTORIAL_LESSONS.every((lesson) => progress.completed.includes(lesson.id));
+}
+
 export const emptyTutorialProgress = (): TutorialProgress => ({ version: 1, completed: [], runs: {} });
 
 export function readTutorialProgress(storage: Pick<Storage, 'getItem'> = localStorage): TutorialProgress {

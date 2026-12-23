@@ -1,11 +1,10 @@
 import { useState, type MouseEvent as ReactMouseEvent, type ReactNode } from 'react';
 import { type Route, profileLink, useRoute } from '../../lib/route';
 import { cx } from '../../lib/theme';
+import { hasCompletedAllTutorials, readTutorialProgress } from '../../lib/tutorial';
 import { store, useStore } from '../../store';
 import { Btn, Modal } from '../ui';
 import { Avatar, RatingChip } from './bits';
-
-const TUTORIAL_WELCOME_SEEN_KEY = 'hex.tutorialWelcomeSeen.v1';
 
 const NAV: { name: Route['name']; href: string; label: string; needsAccount?: boolean }[] = [
   { name: 'play', href: '#/', label: 'Play' },
@@ -25,13 +24,12 @@ export function Shell({ children }: { children: ReactNode }) {
 
   function openTutorial(event: ReactMouseEvent<HTMLAnchorElement>): void {
     if (event.button !== 0 || event.metaKey || event.ctrlKey || event.shiftKey || event.altKey) return;
-    if (window.localStorage.getItem(TUTORIAL_WELCOME_SEEN_KEY) === 'true') return;
+    if (hasCompletedAllTutorials(readTutorialProgress())) return;
     event.preventDefault();
     setTutorialWelcomeOpen(true);
   }
 
   function dismissTutorialWelcome(): void {
-    window.localStorage.setItem(TUTORIAL_WELCOME_SEEN_KEY, 'true');
     setTutorialWelcomeOpen(false);
   }
 
@@ -73,7 +71,7 @@ export function Shell({ children }: { children: ReactNode }) {
       {tutorialWelcomeOpen && (
         <Modal label="Catan tutorial welcome" onClose={dismissTutorialWelcome}>
           <div className="p-6">
-            <h2 className="text-xl font-bold">Hey fatty, ready to learn how to win?</h2>
+            <h2 className="text-xl font-bold">Hey, Rookie—ready to learn how to win?</h2>
             <p className="mt-3 text-sm leading-relaxed text-ink2">
               “I’m just here for fun” is what people say when their settlements stop scoring. Let’s give you a better excuse. 😄
             </p>

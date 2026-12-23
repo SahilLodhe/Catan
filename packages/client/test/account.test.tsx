@@ -4,6 +4,7 @@
 import { cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from 'vitest';
 import { analyzeMistakes, buildAwards, buildReplay, buildStats, createBot, createGame, generateScorecards, playGame, publicViewFor } from '@hex/shared';
+import { TUTORIAL_LESSONS, TUTORIAL_STORAGE_KEY } from '../src/lib/tutorial';
 
 // The pages read the server address from this module; point it at the test server once it is listening.
 vi.mock('../src/lib/config', () => ({
@@ -229,26 +230,54 @@ describe('account screens', () => {
     expect(screen.getByRole('heading', { name: 'Sign in' })).toBeTruthy();
   });
 
-  it('shows the Rookie welcome modal once per device before opening the tutorial', () => {
-    localStorage.removeItem('hex.tutorialWelcomeSeen.v1');
+  it('shows the Rookie welcome modal on each tutorial click until every lesson is complete', () => {
+    localStorage.removeItem(TUTORIAL_STORAGE_KEY);
     window.location.hash = '#/dashboard';
     const renderShell = () => render(<pages.Shell><p>page</p></pages.Shell>);
     renderShell();
 
     fireEvent.click(screen.getByRole('link', { name: 'Tutorial' }));
     expect(screen.getByRole('dialog', { name: 'Catan tutorial welcome' })).toBeTruthy();
-    expect(screen.getByText('Hey fatty, ready to learn how to win?')).toBeTruthy();
+    expect(screen.getByText('Hey, Rookie—ready to learn how to win?')).toBeTruthy();
     expect(window.location.hash).toBe('#/dashboard');
+
+    fireEvent.click(screen.getByRole('button', { name: 'Maybe later' }));
+    expect(screen.queryByRole('dialog', { name: 'Catan tutorial welcome' })).toBeNull();
+    fireEvent.click(screen.getByRole('link', { name: 'Tutorial' }));
+    expect(screen.getByRole('dialog', { name: 'Catan tutorial welcome' })).toBeTruthy();
 
     fireEvent.click(screen.getByRole('button', { name: 'Let’s learn' }));
     expect(window.location.hash).toBe('#/tutorial');
-    expect(localStorage.getItem('hex.tutorialWelcomeSeen.v1')).toBe('true');
     cleanup();
 
+    window.location.hash = '#/dashboard';
+    renderShell();
+    fireEvent.click(screen.getByRole('link', { name: 'Tutorial' }));
+    expect(screen.getByRole('dialog', { name: 'Catan tutorial welcome' })).toBeTruthy();
+    cleanup();
+
+    localStorage.setItem(TUTORIAL_STORAGE_KEY, JSON.stringify({
+      version: 1,
+      completed: TUTORIAL_LESSONS.slice(0, -1).map((lesson) => lesson.id),
+      runs: {},
+    }));
+    window.location.hash = '#/dashboard';
+    renderShell();
+    fireEvent.click(screen.getByRole('link', { name: 'Tutorial' }));
+    expect(screen.getByRole('dialog', { name: 'Catan tutorial welcome' })).toBeTruthy();
+    cleanup();
+
+    localStorage.setItem(TUTORIAL_STORAGE_KEY, JSON.stringify({
+      version: 1,
+      completed: TUTORIAL_LESSONS.map((lesson) => lesson.id),
+      runs: {},
+    }));
+    window.location.hash = '#/dashboard';
     renderShell();
     fireEvent.click(screen.getByRole('link', { name: 'Tutorial' }));
     expect(screen.queryByRole('dialog', { name: 'Catan tutorial welcome' })).toBeNull();
-    localStorage.removeItem('hex.tutorialWelcomeSeen.v1');
+    localStorage.removeItem(TUTORIAL_STORAGE_KEY);
+    cleanup();
   });
 
 });
