@@ -75,6 +75,8 @@ export function TradePanel({
 }) {
   const [get, setGet] = useState<ResourceCounts>(emptyCounts());
   const hand = view.players.find((p) => p.id === me)?.resources ?? emptyCounts();
+  const activePlayer = view.players[view.currentPlayerIndex];
+  const isAnotherPlayersTurn = activePlayer !== undefined && activePlayer.id !== me;
   const bankLegal = (g: Resource, r: Resource): boolean => moves.some((m) => m.type === 'BANK_TRADE' && m.give === g && m.receive === r);
   const overlap = RESOURCES.some((r) => give[r] > 0 && get[r] > 0);
   const canOffer = total(give) > 0 && total(get) > 0 && !overlap && hasMove(moves, 'OFFER_TRADE');
@@ -96,6 +98,12 @@ export function TradePanel({
         <Btn variant="quiet" onClick={onClose} aria-label="Close trade panel">✕</Btn>
       </div>
 
+      {isAnotherPlayersTurn && (
+        <p role="status" className="mt-3 rounded-md border border-warn/50 bg-warn/10 px-3 py-2 text-sm text-warn">
+          You can't trade because it isn't your turn. {activePlayer.name} is taking their turn; bank trades and player offers are only available during your own turn.
+        </p>
+      )}
+
       <div className="mt-4 grid gap-4 xl:grid-cols-2">
         <section className="rounded-md border border-hair bg-raised/40 p-3" aria-labelledby="maritime-heading">
           <h3 id="maritime-heading" className="font-semibold">Maritime trade</h3>
@@ -114,7 +122,9 @@ export function TradePanel({
                     {RESOURCES.filter((r) => r !== giveResource).map((receive) => {
                       const legal = bankLegal(giveResource, receive);
                       const disabled = busy || !enoughSelected || !legal;
-                      const title = !enoughSelected
+                      const title = isAnotherPlayersTurn
+                        ? 'You can only trade with the bank during your turn'
+                        : !enoughSelected
                         ? `Select ${ratio} ${RES[giveResource].label} to trade`
                         : legal
                           ? undefined
@@ -173,7 +183,7 @@ export function TradePanel({
           </div>
 
           {overlap && <p className="mt-2 text-sm text-warn">You can't ask for a resource you're also giving.</p>}
-          {!hasMove(moves, 'OFFER_TRADE') && <p className="mt-2 text-xs text-ink2">Player offers are unavailable right now or the open-offer limit has been reached.</p>}
+          {!isAnotherPlayersTurn && !hasMove(moves, 'OFFER_TRADE') && <p className="mt-2 text-xs text-ink2">Player offers are unavailable right now or the open-offer limit has been reached.</p>}
           <Btn
             variant="primary"
             className="mt-3 w-full py-2"
