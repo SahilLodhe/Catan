@@ -4,6 +4,7 @@ import {
   applyAction,
   createGame,
   nextRandom,
+  tokenPips,
   updateLongestRoad,
   vertexPips,
 } from '@hex/shared';
@@ -218,20 +219,44 @@ function setPortSettlement(state: GameState, type: 'generic' | Resource): void {
   }
 }
 
-export function createTutorialGame(lessonId: string): GameState {
+export function tutorialProductionTarget(state: GameState): { vertex: string; hexId: string; total: number; resource: Resource } {
+  const entry = Object.entries(state.buildings).find(([, building]) => building.owner === TUTORIAL_PLAYER && building.type === 'settlement');
+  if (!entry) throw new Error('The resources lesson needs your settlement on the board');
+  const [vertex] = entry;
+  const hex = state.board.vertices[vertex].hexes
+    .map((id) => state.board.hexById[id])
+    .filter((candidate) => candidate.token !== null && candidate.terrain !== 'desert')
+    .sort((a, b) => tokenPips(b.token!) - tokenPips(a.token!) || a.id.localeCompare(b.id))[0];
+  if (!hex || hex.token === null || hex.terrain === 'desert') {
+    throw new Error('Your settlement must touch a numbered resource hex for the resources lesson');
+  }
+  return { vertex, hexId: hex.id, total: hex.token, resource: hex.terrain };
+}
+
+export function createTutorialGame(lessonId: string, setupGame?: GameState): GameState {
   const state = baseGame(7319);
   if (lessonId === 'setup') return state;
 
   if (lessonId === 'resources') {
-    const target = state.board.hexes.find((hex) => hex.token === 6 || hex.token === 8)!;
-    const vertex = target.vertices[0];
-    state.buildings[vertex] = { owner: TUTORIAL_PLAYER, type: 'settlement' };
-    state.players[0].settlementsLeft--;
-    state.phase = 'roll';
-    state.setup = null;
-    state.turn = 1;
-    state.rng = seedForRoll(target.token!);
-    return state;
+    const game = setupGame ? structuredClone(setupGame) : state;
+    const hasSettlement = Object.values(game.buildings).some((building) => building.owner === TUTORIAL_PLAYER && building.type === 'settlement');
+    if (!hasSettlement) {
+      const target = game.board.hexes.find((hex) => hex.token === 6 || hex.token === 8);
+      if (!target) throw new Error('The fixed resources board has no productive 6 or 8 hex');
+      const vertex = target.vertices[0];
+      game.buildings[vertex] = { owner: TUTORIAL_PLAYER, type: 'settlement' };
+      game.players[0].settlementsLeft--;
+    }
+    const target = tutorialProductionTarget(game);
+    game.phase = 'roll';
+    game.setup = null;
+    game.turn = 1;
+    game.currentPlayerIndex = 0;
+    game.dice = null;
+    game.pendingDiscards = {};
+    game.returnPhase = null;
+    game.rng = seedForRoll(target.total);
+    return game;
   }
 
   if (lessonId === 'robber') {
