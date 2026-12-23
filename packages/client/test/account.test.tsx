@@ -237,7 +237,7 @@ describe('account screens', () => {
 
     fireEvent.click(screen.getByRole('link', { name: 'Tutorial' }));
     expect(screen.getByRole('dialog', { name: 'Catan tutorial welcome' })).toBeTruthy();
-    expect(screen.getByText('Hey, Rookie—ready to learn how to win?')).toBeTruthy();
+    expect(screen.getByText('Hey fatty, ready to learn how to win?')).toBeTruthy();
     expect(window.location.hash).toBe('#/dashboard');
 
     fireEvent.click(screen.getByRole('button', { name: 'Let’s learn' }));
