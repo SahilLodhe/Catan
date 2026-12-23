@@ -10,6 +10,7 @@ import {
 } from '@hex/shared';
 
 export const TUTORIAL_STORAGE_KEY = 'hex.tutorial.v1';
+export const DEVELOPMENT_LESSON_VERSION = 2;
 export const TUTORIAL_PLAYER = 'tutorial-player';
 export const TUTORIAL_BOT = 'tutorial-bot';
 export const TUTORIAL_BOT_TWO = 'tutorial-bot-two';
@@ -71,16 +72,20 @@ export const TUTORIAL_LESSONS: TutorialLesson[] = [
   {
     id: 'development',
     title: 'Development cards',
-    summary: 'Buy and play cards locally; try the same-turn rule, then use each card type.',
+    summary: 'Learn when action cards can be played, how Road Building places two roads, and why Victory Point cards are passive.',
     steps: [
-      { title: 'Buy a development card', body: 'A card costs 1 ore, 1 wool, and 1 grain. This deterministic deck gives you a Knight.', hint: 'Buy the card from the local sandbox deck.' },
-      { title: 'Try it too soon', body: 'Normally, a development card cannot be played on the turn it was bought. Victory Point cards are passive and are the exception.', hint: 'Try playing the new Knight. The rule checker will explain why it is unavailable.' },
-      { title: 'Next turn', body: 'The Knight becomes playable on a later turn. This tutorial advances only its local turn counter.', hint: 'Advance the sandbox turn.' },
-      { title: 'Knight and Largest Army', body: 'A Knight moves the robber and steals from a player beside the chosen hex. Three played Knights can claim Largest Army for 2 VP.', hint: 'Play the Knight, move the robber to the bot, then choose the bot to steal from.' },
-      { title: 'Road Building', body: 'Road Building grants up to two free roads, placed using the normal connection rules.', hint: 'Play it and place the two highlighted roads.' },
-      { title: 'Year of Plenty', body: 'Take any two resource cards the bank can supply.', hint: 'Choose two resources.' },
-      { title: 'Monopoly', body: 'Choose one resource; every opponent gives you all cards of that type.', hint: 'Choose wool—the bots have a predictable amount.' },
-      { title: 'Victory Point', body: 'A Victory Point card is never played. It counts toward your total immediately and stays hidden from opponents during a real game.', hint: 'Check the VP card in your hand and finish the lesson.' },
+      { title: 'Buy a Knight', body: 'A development card costs 1 ore, 1 wool, and 1 grain. This fixed deck gives you a Knight.', hint: 'Buy the card from the local sandbox deck.' },
+      { title: 'A new card must wait', body: 'You cannot play an action card on the same turn you buy it. Try the Knight; the rules will block it. Then advance to your next action phase; this lesson skips the dice roll.', hint: 'Victory Point cards are passive and do not need to be played.' },
+      { title: 'Play the Knight', body: 'On your next turn, play the Knight. Then move the robber and choose the bot to steal from. This uses your one action development card for the turn.', hint: 'Follow the highlighted bot hex and steal prompt.' },
+      { title: 'One action card per turn', body: 'You already played the Knight this turn. Advance to a new action phase before playing another action card; the practice skips the roll.', hint: 'Start the next practice turn.' },
+      { title: 'Play Road Building', body: 'This action card gives you up to two free roads. We will place them one at a time using the normal connection rules.', hint: 'Play the highlighted card button.' },
+      { title: 'Place free road 1 of 2', body: 'Place the first free road on a highlighted connected edge. One free road will remain.', hint: 'Click the highlighted edge.' },
+      { title: 'Place free road 2 of 2', body: 'Place the second free road on another highlighted connected edge. Road Building then ends.', hint: 'Click the next highlighted edge.' },
+      { title: 'Next turn: Year of Plenty', body: 'Road Building was one action card this turn. Advance to the next post-roll action phase before playing Year of Plenty.', hint: 'Start the next practice turn.' },
+      { title: 'Play Year of Plenty', body: 'Take any two resource cards the bank can supply. This is one action development card for this turn.', hint: 'Take one grain and one wool.' },
+      { title: 'Next turn: Monopoly', body: 'You have already played an action card this turn. Advance to the next post-roll action phase before playing Monopoly.', hint: 'Start the next practice turn.' },
+      { title: 'Play Monopoly', body: 'Choose one resource. Each opponent gives you all cards of that type. This is one action development card for this turn.', hint: 'Choose wool; the bots have a predictable amount.' },
+      { title: 'Victory Point cards are passive', body: 'A Victory Point card counts immediately and is never played. It stays hidden from opponents in a real game.', hint: 'Check the VP card in your hand, then finish the lesson.' },
     ],
   },
   {
@@ -110,6 +115,7 @@ export interface TutorialRun {
   game: GameState;
   step: number;
   choice?: string;
+  lessonVersion?: number;
   history?: { game: GameState; step: number; choice?: string }[];
 }
 
@@ -319,6 +325,22 @@ export function createTutorialGame(lessonId: string, setupGame?: GameState): Gam
 
 export function tutorialAction(state: GameState, action: Parameters<typeof applyAction>[1]): GameState {
   return applyAction(state, action);
+}
+
+export function tutorialAdvanceTurn(state: GameState): GameState {
+  const next = structuredClone(state);
+  next.turn += 1;
+  next.currentPlayerIndex = 0;
+  next.phase = 'main';
+  next.dice = [3, 4];
+  next.devCardPlayedThisTurn = false;
+  next.pendingDiscards = {};
+  next.returnPhase = null;
+  next.freeRoads = 0;
+  next.trades = [];
+  next.specialBuild = null;
+  next.stealCandidates = [];
+  return next;
 }
 
 export function bestSetupVertex(state: GameState): string | null {

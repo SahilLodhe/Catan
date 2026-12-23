@@ -20,6 +20,7 @@ import { cx, RES } from '../lib/theme';
 import {
   TUTORIAL_BOT,
   TUTORIAL_BOT_TWO,
+  DEVELOPMENT_LESSON_VERSION,
   TUTORIAL_LESSONS,
   TUTORIAL_PLAYER,
   type TutorialLesson,
@@ -31,6 +32,7 @@ import {
   readTutorialProgress,
   resetTutorialProgress,
   tutorialAction,
+  tutorialAdvanceTurn,
   tutorialProductionTarget,
   tutorialResetResources,
   tutorialSetPort,
@@ -192,11 +194,11 @@ function boardSpotFor(game: GameState, lessonId: string, step: number): SpotTarg
     const port = game.board.ports.find((candidate) => candidate.type === type);
     return port ? { kind: 'port', id: port.edge } : null;
   }
-  if (lessonId === 'robber' && step === 2 || lessonId === 'development' && step === 3 && game.phase === 'robber') {
+  if (lessonId === 'robber' && step === 2 || lessonId === 'development' && step === 2 && game.phase === 'robber') {
     const hex = game.board.hexes.find((candidate) => candidate.id !== game.robberHex && Object.entries(game.buildings).some(([vertex, building]) => building.owner !== TUTORIAL_PLAYER && candidate.vertices.includes(vertex)));
     return hex ? { kind: 'hex', id: hex.id } : null;
   }
-  if (lessonId === 'development' && step === 4 && game.phase === 'roadBuilding') {
+  if (lessonId === 'development' && (step === 5 || step === 6) && game.phase === 'roadBuilding') {
     const edge = getLegalMoves(game, TUTORIAL_PLAYER).find((action) => action.type === 'BUILD_ROAD');
     return edge?.type === 'BUILD_ROAD' ? { kind: 'edge', id: edge.edge } : null;
   }
@@ -312,7 +314,13 @@ function ActiveLesson({
 
   function save(nextGame: GameState, nextStep = step, choice = run.choice, completed = false): void {
     const history = [...(run.history ?? []), { game, step, choice }].slice(-30);
-    const nextRun = { game: nextGame, step: nextStep, choice, history };
+    const nextRun = {
+      game: nextGame,
+      step: nextStep,
+      choice,
+      history,
+      ...(lesson.id === 'development' ? { lessonVersion: DEVELOPMENT_LESSON_VERSION } : {}),
+    };
     setFeedback(null);
     onRun(nextRun, completed || nextStep >= lesson.steps.length);
   }
@@ -331,7 +339,7 @@ function ActiveLesson({
           : lesson.id === 'robber'
             ? step === 1 ? 'DISCARD' : step === 2 ? 'MOVE_ROBBER' : 'STEAL'
             : lesson.id === 'development'
-              ? step === 0 ? 'BUY_DEV_CARD' : step === 3 ? game.phase === 'main' ? 'PLAY_KNIGHT' : game.phase === 'robber' ? 'MOVE_ROBBER' : 'STEAL' : step === 4 ? game.phase === 'main' ? 'PLAY_ROAD_BUILDING' : 'BUILD_ROAD' : step === 5 ? 'PLAY_YEAR_OF_PLENTY' : 'PLAY_MONOPOLY'
+                    ? step === 0 ? 'BUY_DEV_CARD' : step === 1 || step === 2 ? game.phase === 'roll' || game.phase === 'main' ? 'PLAY_KNIGHT' : game.phase === 'robber' ? 'MOVE_ROBBER' : 'STEAL' : step === 4 ? 'PLAY_ROAD_BUILDING' : step === 5 || step === 6 ? 'BUILD_ROAD' : step === 8 ? 'PLAY_YEAR_OF_PLENTY' : step === 10 ? 'PLAY_MONOPOLY' : 'BUY_DEV_CARD'
               : lesson.id === 'trading'
                 ? step < 3 ? 'BANK_TRADE' : step === 3 ? 'OFFER_TRADE' : 'CONFIRM_TRADE'
                 : 'BANK_TRADE';
@@ -351,8 +359,8 @@ function ActiveLesson({
     else if (spot.kind === 'vertex' && lesson.id === 'building' && step === 0) action = { type: 'BUILD_SETTLEMENT', playerId: TUTORIAL_PLAYER, vertex: spot.id };
     else if (spot.kind === 'vertex' && lesson.id === 'building' && step === 1) action = { type: 'BUILD_CITY', playerId: TUTORIAL_PLAYER, vertex: spot.id };
     else if (spot.kind === 'edge' && lesson.id === 'building' && step === 2) action = { type: 'BUILD_ROAD', playerId: TUTORIAL_PLAYER, edge: spot.id };
-    else if (spot.kind === 'hex' && (lesson.id === 'robber' && step === 2 || lesson.id === 'development' && step === 3)) action = { type: 'MOVE_ROBBER', playerId: TUTORIAL_PLAYER, hex: spot.id };
-    else if (spot.kind === 'edge' && lesson.id === 'development' && step === 4) action = { type: 'BUILD_ROAD', playerId: TUTORIAL_PLAYER, edge: spot.id };
+    else if (spot.kind === 'hex' && (lesson.id === 'robber' && step === 2 || lesson.id === 'development' && step === 2)) action = { type: 'MOVE_ROBBER', playerId: TUTORIAL_PLAYER, hex: spot.id };
+    else if (spot.kind === 'edge' && lesson.id === 'development' && (step === 5 || step === 6)) action = { type: 'BUILD_ROAD', playerId: TUTORIAL_PLAYER, edge: spot.id };
     if (!action) return;
     friendlyAttempt(action, validateAction(game, action) ?? undefined);
   }
@@ -364,9 +372,7 @@ function ActiveLesson({
         setFeedback({
           message: 'That Knight was bought this turn, so the rules correctly reject playing it now. Victory Point cards are the exception: they count immediately and are never played.',
           bestMove: () => {
-            const next = structuredClone(game);
-            next.turn += 1;
-            save(next, 2);
+            save(tutorialAdvanceTurn(game), 2);
           },
         });
       } else {
@@ -449,14 +455,14 @@ function ActiveLesson({
     }
     if (lesson.id === 'development') {
       if (step === 0 && action.type === 'BUY_DEV_CARD') save(next, 1);
-      else if (step === 3 && action.type === 'PLAY_KNIGHT') save(next, 3);
-      else if (step === 3 && action.type === 'MOVE_ROBBER') save(next, 3);
-      else if (step === 3 && action.type === 'STEAL') save(next, 4);
-      else if (step === 4 && action.type === 'PLAY_ROAD_BUILDING') save(next, 4);
-      else if (step === 4 && action.type === 'BUILD_ROAD' && next.phase === 'main') save(next, 5);
-      else if (step === 4 && action.type === 'BUILD_ROAD') save(next, 4);
-      else if (step === 5 && action.type === 'PLAY_YEAR_OF_PLENTY') save(next, 6);
-      else if (step === 6 && action.type === 'PLAY_MONOPOLY') save(next, 7);
+      else if (step === 2 && action.type === 'PLAY_KNIGHT') save(next, 2);
+      else if (step === 2 && action.type === 'MOVE_ROBBER') save(next, next.phase === 'steal' ? 2 : 3);
+      else if (step === 2 && action.type === 'STEAL') save(next, 3);
+      else if (step === 4 && action.type === 'PLAY_ROAD_BUILDING') save(next, 5);
+      else if (step === 5 && action.type === 'BUILD_ROAD') save(next, 6);
+      else if (step === 6 && action.type === 'BUILD_ROAD') save(next, 7);
+      else if (step === 8 && action.type === 'PLAY_YEAR_OF_PLENTY') save(next, 9);
+      else if (step === 10 && action.type === 'PLAY_MONOPOLY') save(next, 11);
       else friendlyAttempt(action);
       return;
     }
@@ -525,7 +531,7 @@ function ActiveLesson({
   function undo(): void {
     const previous = run.history?.at(-1);
     if (previous) {
-      onRun({ ...previous, history: run.history!.slice(0, -1) });
+      onRun({ ...previous, lessonVersion: run.lessonVersion, history: run.history!.slice(0, -1) });
       setFeedback(null);
       setHint(false);
     } else {
@@ -564,31 +570,23 @@ function ActiveLesson({
     }
     if (lesson.id === 'development') {
       if (step === 0) attempt({ type: 'BUY_DEV_CARD', playerId: TUTORIAL_PLAYER });
-      else if (step === 1) {
-        const next = structuredClone(game);
-        next.turn += 1;
-        save(next, 2);
-      } else if (step === 2) advanceTurn();
-      else if (step === 3) {
+      else if (step === 1) save(tutorialAdvanceTurn(game), 2);
+      else if (step === 2) {
         let next = game;
-        if (next.phase === 'main') next = tutorialAction(next, { type: 'PLAY_KNIGHT', playerId: TUTORIAL_PLAYER });
+        if (next.phase === 'roll' || next.phase === 'main') next = tutorialAction(next, { type: 'PLAY_KNIGHT', playerId: TUTORIAL_PLAYER });
         if (next.phase === 'robber') {
           const hex = next.board.hexes.find((candidate) => candidate.id !== next.robberHex && Object.entries(next.buildings).some(([vertex, building]) => building.owner !== TUTORIAL_PLAYER && candidate.vertices.includes(vertex)));
           if (hex) next = tutorialAction(next, { type: 'MOVE_ROBBER', playerId: TUTORIAL_PLAYER, hex: hex.id });
         }
         if (next.phase === 'steal' && next.stealCandidates[0]) next = tutorialAction(next, { type: 'STEAL', playerId: TUTORIAL_PLAYER, victim: next.stealCandidates[0] });
-        save(next, 4);
-      } else if (step === 4) {
-        let next = game;
-        if (next.phase === 'main') next = tutorialAction(next, { type: 'PLAY_ROAD_BUILDING', playerId: TUTORIAL_PLAYER });
-        while (next.phase === 'roadBuilding') {
-          const road = getLegalMoves(next, TUTORIAL_PLAYER).find((candidate) => candidate.type === 'BUILD_ROAD');
-          if (!road || road.type !== 'BUILD_ROAD') break;
-          next = tutorialAction(next, road);
-        }
-        save(next, 5);
-      } else if (step === 5) attempt({ type: 'PLAY_YEAR_OF_PLENTY', playerId: TUTORIAL_PLAYER, resources: ['grain', 'wool'] });
-      else if (step === 6) attempt({ type: 'PLAY_MONOPOLY', playerId: TUTORIAL_PLAYER, resource: 'wool' });
+        save(next, 3);
+      } else if (step === 3 || step === 7 || step === 9) advanceTurn();
+      else if (step === 4) attempt({ type: 'PLAY_ROAD_BUILDING', playerId: TUTORIAL_PLAYER });
+      else if (step === 5 || step === 6) {
+        const road = moves.find((candidate) => candidate.type === 'BUILD_ROAD');
+        if (road) attempt(road);
+      } else if (step === 8) attempt({ type: 'PLAY_YEAR_OF_PLENTY', playerId: TUTORIAL_PLAYER, resources: ['grain', 'wool'] });
+      else if (step === 10) attempt({ type: 'PLAY_MONOPOLY', playerId: TUTORIAL_PLAYER, resource: 'wool' });
       else finishInstruction();
       return;
     }
@@ -617,9 +615,7 @@ function ActiveLesson({
   }
 
   function advanceTurn(): void {
-    const next = structuredClone(game);
-    next.turn += 1;
-    save(next, 3);
+    save(tutorialAdvanceTurn(game), step + 1);
   }
 
   function finishInstruction(): void {
@@ -768,8 +764,8 @@ function tutorialControlTarget(lessonId: string, step: number, game: GameState):
   if (lessonId === 'trading') return ['trade-4', 'trade-3', 'trade-2', 'offer', 'confirm'][step] ?? null;
   if (lessonId === 'robber' && step === 0) return 'roll';
   if (lessonId === 'robber' && step === 3) return 'steal-bot';
-  if (lessonId === 'development' && step === 3 && game.phase === 'steal') return 'steal-bot';
-  if (lessonId === 'development') return ['buy', 'try-knight', 'next-turn', 'play-knight', 'road-building', 'year-plenty', 'monopoly', 'finish'][step] ?? null;
+  if (lessonId === 'development' && step === 2 && game.phase === 'steal') return 'steal-bot';
+  if (lessonId === 'development') return ['buy', 'try-knight', 'play-knight', 'advance-turn', 'road-building', null, null, 'advance-turn', 'year-plenty', 'advance-turn', 'monopoly', 'finish'][step] ?? null;
   if (lessonId === 'strategy') return ['plan', 'hoard', 'bonus-road'][step] ?? null;
   if (lessonId === 'setup' && step === 0) return null;
   if (lessonId === 'building' || lessonId === 'robber') return null;
@@ -842,20 +838,20 @@ function PracticeControls({
   if (lesson.id === 'development') {
     if (step === 0) return <>{targetButton('buy', `Buy a dev card · cost 1 ore, 1 wool, 1 grain`, () => onAction({ type: 'BUY_DEV_CARD', playerId: me }), 'primary')}<p className="text-xs text-ink2">The sandbox deck is fixed: Knight first.</p></>;
     if (step === 1) return targetButton('try-knight', 'Try to play the new Knight', () => play('PLAY_KNIGHT'));
-    if (step === 2) return targetButton('next-turn', 'Advance tutorial to next turn', onAdvanceTurn, 'primary');
-    if (step === 3) {
-      if (game.phase === 'main') return targetButton('play-knight', 'Play Knight', () => play('PLAY_KNIGHT'), 'primary');
-      return <p className="text-sm text-ink2">{game.phase === 'robber' ? 'Click the highlighted bot hex.' : 'Choose the bot from the steal prompt.'}</p>;
+    if (step === 2) {
+      if (game.phase === 'main' || game.phase === 'roll') return targetButton('play-knight', 'Play Knight', () => play('PLAY_KNIGHT'), 'primary');
+      return <p className="text-sm text-ink2">{game.phase === 'robber' ? 'Click the highlighted bot hex, then steal from it.' : 'Choose the bot from the steal prompt.'}</p>;
     }
-    if (step === 4) {
-      if (game.phase === 'main') return targetButton('road-building', 'Play Road Building', () => play('PLAY_ROAD_BUILDING'), 'primary');
-      return <p className="text-sm text-ink2">Place the free roads on the highlighted connected edges ({game.freeRoads} remaining).</p>;
+    if (step === 3 || step === 7 || step === 9) {
+      return <>{targetButton('advance-turn', 'Start next turn', onAdvanceTurn, 'primary')}<p className="text-xs text-ink2">The sandbox skips straight to the post-roll action phase. Only one action development card can be played per turn; Victory Point cards are passive.</p></>;
     }
-    if (step === 5) {
+    if (step === 4) return targetButton('road-building', 'Play Road Building', () => play('PLAY_ROAD_BUILDING'), 'primary');
+    if (step === 5 || step === 6) return <p className="text-sm text-ink2">Place road {step === 5 ? '1' : '2'} of 2 on a highlighted edge. {game.freeRoads} free {game.freeRoads === 1 ? 'road remains' : 'roads remain'}; each must connect to your network.</p>;
+    if (step === 8) {
       const yop = action('PLAY_YEAR_OF_PLENTY');
-      return <>{targetButton('year-plenty', 'Take 1 grain + 1 wool', () => yop && onAction({ type: 'PLAY_YEAR_OF_PLENTY', playerId: me, resources: ['grain', 'wool'] }), 'primary')}<p className="text-xs text-ink2">The bank supplies both cards.</p></>;
+      return <>{targetButton('year-plenty', 'Play Year of Plenty · take 1 grain + 1 wool', () => yop && onAction({ type: 'PLAY_YEAR_OF_PLENTY', playerId: me, resources: ['grain', 'wool'] }), 'primary')}<p className="text-xs text-ink2">This uses your action development card for the turn. The bank supplies both cards.</p></>;
     }
-    if (step === 6) return <>{targetButton('monopoly', 'Monopolize wool', () => onAction({ type: 'PLAY_MONOPOLY', playerId: me, resource: 'wool' }), 'primary')}<p className="text-xs text-ink2">Both practice bots hold wool.</p></>;
+    if (step === 10) return <>{targetButton('monopoly', 'Play Monopoly · take all bot wool', () => onAction({ type: 'PLAY_MONOPOLY', playerId: me, resource: 'wool' }), 'primary')}<p className="text-xs text-ink2">This uses your action development card for the turn. Both practice bots hold wool.</p></>;
     return <>{targetButton('finish', 'Finish development-card lesson', onFinish, 'primary')}<p className="text-xs text-ink2">Victory Point cards count immediately; never play them.</p></>;
   }
   if (lesson.id === 'robber') {
@@ -897,7 +893,17 @@ export function TutorialPage({ lessonId }: { lessonId?: string }) {
   const [progress, setProgress] = useState(loaded.progress);
   const [storageError, setStorageError] = useState(loaded.error);
   const lesson = TUTORIAL_LESSONS.find((candidate) => candidate.id === lessonId);
-  const run = lesson ? progress.runs[lesson.id] ?? { game: createLessonGame(lesson.id, progress), step: 0 } : null;
+  const savedRun = lesson ? progress.runs[lesson.id] : undefined;
+  const resetDevelopmentRun = lesson?.id === 'development' && savedRun?.lessonVersion !== DEVELOPMENT_LESSON_VERSION;
+  const run = lesson
+    ? resetDevelopmentRun
+      ? { game: createLessonGame(lesson.id, progress), step: 0, lessonVersion: DEVELOPMENT_LESSON_VERSION }
+      : savedRun ?? {
+          game: createLessonGame(lesson.id, progress),
+          step: 0,
+          ...(lesson.id === 'development' ? { lessonVersion: DEVELOPMENT_LESSON_VERSION } : {}),
+        }
+    : null;
 
   function persist(next: TutorialProgress): void {
     setProgress(next);
@@ -910,8 +916,35 @@ export function TutorialPage({ lessonId }: { lessonId?: string }) {
   }
 
   useEffect(() => {
-    if (!lesson || progress.runs[lesson.id]) return;
-    persist({ ...progress, runs: { ...progress.runs, [lesson.id]: { game: createLessonGame(lesson.id, progress), step: 0 } } });
+    if (!lesson) return;
+    const saved = progress.runs[lesson.id];
+    if (lesson.id === 'development' && saved && saved.lessonVersion !== DEVELOPMENT_LESSON_VERSION) {
+      persist({
+        ...progress,
+        completed: progress.completed.filter((id) => id !== lesson.id),
+        runs: {
+          ...progress.runs,
+          [lesson.id]: {
+            game: createLessonGame(lesson.id, progress),
+            step: 0,
+            lessonVersion: DEVELOPMENT_LESSON_VERSION,
+          },
+        },
+      });
+      return;
+    }
+    if (saved) return;
+    persist({
+      ...progress,
+      runs: {
+        ...progress.runs,
+        [lesson.id]: {
+          game: createLessonGame(lesson.id, progress),
+          step: 0,
+          ...(lesson.id === 'development' ? { lessonVersion: DEVELOPMENT_LESSON_VERSION } : {}),
+        },
+      },
+    });
   }, [lesson, progress]);
 
   useEffect(() => {
@@ -931,10 +964,16 @@ export function TutorialPage({ lessonId }: { lessonId?: string }) {
   }, [lesson, progress]);
 
   function start(lessonToStart: TutorialLesson, restart = false): void {
-    const activeRun = restart || !progress.runs[lessonToStart.id]
-      ? { game: createLessonGame(lessonToStart.id, progress), step: 0 }
-      : progress.runs[lessonToStart.id];
-    const completed = restart ? progress.completed.filter((id) => id !== lessonToStart.id) : progress.completed;
+    const saved = progress.runs[lessonToStart.id];
+    const resetDevelopment = lessonToStart.id === 'development' && saved?.lessonVersion !== DEVELOPMENT_LESSON_VERSION;
+    const activeRun = restart || resetDevelopment || !saved
+      ? {
+          game: createLessonGame(lessonToStart.id, progress),
+          step: 0,
+          ...(lessonToStart.id === 'development' ? { lessonVersion: DEVELOPMENT_LESSON_VERSION } : {}),
+        }
+      : saved;
+    const completed = restart || resetDevelopment ? progress.completed.filter((id) => id !== lessonToStart.id) : progress.completed;
     persist({ ...progress, completed, runs: { ...progress.runs, [lessonToStart.id]: activeRun } });
     window.location.hash = `#/tutorial/${lessonToStart.id}`;
   }
