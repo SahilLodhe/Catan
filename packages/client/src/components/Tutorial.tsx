@@ -41,6 +41,7 @@ import {
 
 type Feedback = { message: string; bestAction?: Action; bestMove?: () => void };
 type SpotTarget = { kind: 'vertex' | 'edge' | 'hex'; id: string };
+type ResourceRevealStage = 'idle' | 'dice' | 'board' | 'hand' | 'done';
 
 const ruleMessage = (reason: string): string => {
   if (reason.includes('distance')) return 'Settlements must have at least one empty vertex between them. Choose a corner that is not beside another settlement.';
@@ -225,6 +226,13 @@ function recentProductionGains(game: GameState): Partial<Record<Resource, number
   return received?.[TUTORIAL_PLAYER] ?? {};
 }
 
+function latestDiceRoll(game: GameState): { dice: [number, number]; total: number } | null {
+  const event = game.actionLog.slice().reverse().flatMap((entry) => entry.events).find((candidate) => candidate.type === 'DICE_ROLLED');
+  if (!event || !Array.isArray(event.dice) || event.dice.length !== 2 || typeof event.dice[0] !== 'number' || typeof event.dice[1] !== 'number') return null;
+  const dice: [number, number] = [event.dice[0], event.dice[1]];
+  return { dice, total: typeof event.total === 'number' ? event.total : dice[0] + dice[1] };
+}
+
 function HandAndStatus({ game, view, highlightResources }: { game: GameState; view: PublicGameView; highlightResources?: Partial<Record<Resource, number>> }) {
   const me = game.players.find((player) => player.id === TUTORIAL_PLAYER)!;
   return (
@@ -271,11 +279,30 @@ function ActiveLesson({
   const [hint, setHint] = useState(false);
   const [feedback, setFeedback] = useState<Feedback | null>(null);
   const { game, step } = run;
+  const [resourceRevealStage, setResourceRevealStage] = useState<ResourceRevealStage>('idle');
   const currentStep = lesson.steps[step];
   const view = useMemo(() => publicViewFor(game, TUTORIAL_PLAYER), [game]);
   const moves = useMemo(() => getLegalMoves(game, TUTORIAL_PLAYER), [game]);
   const target = boardSpotFor(game, lesson.id, step);
   const controlTarget = target ? `${target.kind}:${target.id}` : tutorialControlTarget(lesson.id, step, game);
+  const productionTarget = lesson.id === 'resources' ? tutorialProductionTarget(game) : null;
+  const diceResult = lesson.id === 'resources' && step === 1 ? latestDiceRoll(game) : null;
+
+  useEffect(() => {
+    if (lesson.id !== 'resources' || step !== 1) {
+      setResourceRevealStage('idle');
+      return;
+    }
+    setResourceRevealStage('dice');
+    const boardTimer = window.setTimeout(() => setResourceRevealStage('board'), 1400);
+    const handTimer = window.setTimeout(() => setResourceRevealStage('hand'), 3000);
+    const doneTimer = window.setTimeout(() => setResourceRevealStage('done'), 4700);
+    return () => {
+      window.clearTimeout(boardTimer);
+      window.clearTimeout(handTimer);
+      window.clearTimeout(doneTimer);
+    };
+  }, [lesson.id, step]);
   const isComplete = step >= lesson.steps.length || progress.completed.includes(lesson.id);
 
   function save(nextGame: GameState, nextStep = step, choice = run.choice, completed = false): void {
@@ -598,9 +625,18 @@ function ActiveLesson({
   const isDiscarding = lesson.id === 'robber' && game.phase === 'discard' && Boolean(game.pendingDiscards[TUTORIAL_PLAYER]);
   const currentPlayer = game.players.find((player) => player.id === TUTORIAL_PLAYER)!;
   const spotlightTarget = lesson.id === 'resources' && step === 1
-    ? null
+    ? resourceRevealStage === 'board' && productionTarget
+      ? `hex:${productionTarget.hexId}`
+      : resourceRevealStage === 'hand' && productionTarget
+        ? `resource:${productionTarget.resource}`
+        : resourceRevealStage === 'done'
+          ? null
+          : 'resources-result'
     : target ? controlTarget : controlTarget ? `button:${controlTarget}` : null;
   const highlightedResources = lesson.id === 'resources' && step === 1 ? recentProductionGains(game) : undefined;
+  const boardSpotlight = lesson.id === 'resources' && step === 1 && resourceRevealStage === 'board' && productionTarget
+    ? { kind: 'hex' as const, id: productionTarget.hexId }
+    : target;
 
   if (isComplete) {
     return (
@@ -641,7 +677,7 @@ function ActiveLesson({
               armed={null}
               onAct={attempt}
               onAttempt={onBoardAttempt}
-              spotlight={target}
+              spotlight={boardSpotlight}
             />
           </section>
           <HandAndStatus game={game} view={view} highlightResources={highlightedResources} />
@@ -655,11 +691,27 @@ function ActiveLesson({
             {hint && <p className="mt-3 rounded-md border border-series/40 bg-track/20 p-3 text-sm text-ink">{currentStep.hint}</p>}
             <div className="mt-4 flex flex-wrap gap-2">
               <Btn onClick={undo} disabled={step === 0 && !(run.history?.length)}>← Back</Btn>
-              <Btn onClick={skip}>Skip →</Btn>
+              <Btn onClick={skip} disabled={lesson.id === 'resources' && step === 1 && resourceRevealStage !== 'done'}>Skip →</Btn>
               <Btn onClick={onRestart}>Restart</Btn>
               <Btn variant="primary" onClick={() => setHint(!hint)}>{hint ? 'Hide hint' : 'Hint'}</Btn>
             </div>
           </Card>
+
+          {diceResult && (
+            <Card title="Dice result" className="p-3">
+              <div data-tutorial-target="resources-result" className="flex items-center justify-between gap-3 rounded-md border border-series/50 bg-track/20 px-3 py-2">
+                <span className="text-sm text-ink2">Dice rolled</span>
+                <strong className="text-2xl tabular-nums text-ink">{diceResult.dice[0]} + {diceResult.dice[1]} = {diceResult.total}</strong>
+              </div>
+              <p className="mt-2 text-xs text-ink2">
+                {resourceRevealStage === 'board' && productionTarget
+                  ? `The ${diceResult.total} matches the highlighted hex next to your settlement.`
+                  : resourceRevealStage === 'hand'
+                    ? 'Your settlement produced the highlighted resource card.'
+                    : `The dice total ${diceResult.total}. Watch the matching hex, then your resource card.`}
+              </p>
+            </Card>
+          )}
 
           {feedback && (
             <Card title="Let’s fix that" className="border-warn/60 p-4">
@@ -683,6 +735,7 @@ function ActiveLesson({
               onChoice={setChoice}
               onFinish={finishInstruction}
               onAdvanceTurn={advanceTurn}
+              resourceRevealComplete={resourceRevealStage === 'done'}
             />
           </Card>
 
@@ -728,6 +781,7 @@ function PracticeControls({
   onChoice,
   onFinish,
   onAdvanceTurn,
+  resourceRevealComplete,
 }: {
   lesson: TutorialLesson;
   step: number;
@@ -739,12 +793,13 @@ function PracticeControls({
   onChoice: (choice: string, nextStep?: number) => void;
   onFinish: () => void;
   onAdvanceTurn: () => void;
+  resourceRevealComplete: boolean;
 }) {
   const me = TUTORIAL_PLAYER;
   const action = <T extends Action['type']>(type: T): Extract<Action, { type: T }> | undefined => moves.find((move): move is Extract<Action, { type: T }> => move.type === type);
   const play = (type: 'PLAY_KNIGHT' | 'PLAY_ROAD_BUILDING'): void => onAction({ type, playerId: me });
-  const targetButton = (id: string, label: string, onClick: () => void, variant: 'primary' | 'ghost' = 'ghost'): JSX.Element => (
-    <Btn key={id} variant={variant} data-tutorial-target={`button:${id}`} onClick={onClick}>{label}</Btn>
+  const targetButton = (id: string, label: string, onClick: () => void, variant: 'primary' | 'ghost' = 'ghost', disabled = false): JSX.Element => (
+    <Btn key={id} variant={variant} data-tutorial-target={`button:${id}`} onClick={onClick} disabled={disabled}>{label}</Btn>
   );
 
   if (lesson.id === 'setup') {
@@ -760,7 +815,7 @@ function PracticeControls({
         <p className="text-xs text-ink2">{step === 0
           ? `The bank will give you 1 ${RES[target.resource].label}. Roll now to watch it enter your hand.`
           : `The first roll gave you ${gained} ${RES[target.resource].label}, shown highlighted in your hand. The bank is now out of ${RES[target.resource].label}.`}</p>
-        {targetButton('roll', '🎲 Roll fixed dice', () => onAction({ type: 'ROLL_DICE', playerId: me }), 'primary')}
+        {targetButton('roll', '🎲 Roll fixed dice', () => onAction({ type: 'ROLL_DICE', playerId: me }), 'primary', step === 1 && !resourceRevealComplete)}
         {step === 1 && <p className="text-xs text-ink2">Roll again to see the shortage: the dice match, but the empty bank cannot pay.</p>}
       </>
     );

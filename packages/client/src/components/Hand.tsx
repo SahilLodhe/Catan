@@ -21,12 +21,13 @@ export function Hand({ view, me, onSelectResource, selectedResources, highlightR
             <button
               key={r}
               data-tutorial-gained={gained > 0 ? r : undefined}
+              data-tutorial-target={gained > 0 ? `resource:${r}` : undefined}
               type="button"
               aria-label={`${RES[r].label}, ${resources[r]} in hand${selectedResources?.[r] ? `, ${selectedResources[r]} selected` : ''}`}
               title={`Click to select ${RES[r].label} for a trade`}
               disabled={!resources[r] || (selectedResources?.[r] ?? 0) >= resources[r]}
               onClick={() => onSelectResource(r)}
-              className={cx('flex w-16 flex-col items-center rounded-md border px-2 py-1.5 transition-colors disabled:cursor-not-allowed', gained > 0 ? 'border-good bg-good/10 ring-2 ring-good shadow-[0_0_14px_rgba(74,222,128,0.35)]' : selectedResources?.[r] ? 'border-series bg-track/50' : resources[r] ? 'border-axis bg-raised hover:border-series' : 'border-hair bg-surface opacity-50')}
+              className={cx('flex w-16 flex-col items-center rounded-md border px-2 py-1.5 transition-all duration-700 disabled:cursor-not-allowed', gained > 0 ? 'border-good bg-good/10 ring-2 ring-good shadow-[0_0_14px_rgba(74,222,128,0.35)]' : selectedResources?.[r] ? 'border-series bg-track/50' : resources[r] ? 'border-axis bg-raised hover:border-series' : 'border-hair bg-surface opacity-50')}
             >
               <span className="text-xl" aria-hidden>{RES[r].emoji}</span>
               <span className="text-lg font-bold leading-none tabular-nums">{resources[r]}</span>
@@ -37,7 +38,7 @@ export function Hand({ view, me, onSelectResource, selectedResources, highlightR
           );
         }
         return (
-          <div key={r} data-tutorial-gained={gained > 0 ? r : undefined} className={cx('flex w-16 flex-col items-center rounded-md border px-2 py-1.5', gained > 0 ? 'border-good bg-good/10 ring-2 ring-good shadow-[0_0_14px_rgba(74,222,128,0.35)]' : resources[r] ? 'border-axis bg-raised' : 'border-hair bg-surface opacity-50')} title={RES[r].label}>
+          <div key={r} data-tutorial-gained={gained > 0 ? r : undefined} data-tutorial-target={gained > 0 ? `resource:${r}` : undefined} className={cx('flex w-16 flex-col items-center rounded-md border px-2 py-1.5 transition-all duration-700', gained > 0 ? 'border-good bg-good/10 ring-2 ring-good shadow-[0_0_14px_rgba(74,222,128,0.35)]' : resources[r] ? 'border-axis bg-raised' : 'border-hair bg-surface opacity-50')} title={RES[r].label}>
             <span className="text-xl" aria-hidden>{RES[r].emoji}</span>
             <span className="text-lg font-bold leading-none tabular-nums">{resources[r]}</span>
             <span className="text-[10px] text-ink2">{RES[r].label}</span>

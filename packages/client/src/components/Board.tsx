@@ -289,7 +289,7 @@ export function Board({ board, view, me, moves, armed, onAct, mark = null, spotl
                 stroke={focused ? '#fff' : action ? '#fff' : 'transparent'}
                 strokeWidth={focused ? 4 : hot ? 3 : 2}
                 strokeDasharray={hot || focused ? undefined : '5 4'}
-                className={cx((action || canAttempt) && !current && 'cursor-pointer', action && !hot && !focused && 'target-pulse')}
+                className={cx((action || canAttempt) && !current && 'cursor-pointer', focused && 'transition-all duration-700', action && !hot && !focused && 'target-pulse')}
                 {...(action || canAttempt ? { role: 'button', tabIndex: 0, 'aria-label': `Move the robber to the ${TERRAIN_LABEL[hex.terrain]} hex`, 'data-tutorial-target': `hex:${hex.id}` } : {})}
                 onPointerEnter={() => setHover({ kind: 'hex', id: hex.id })}
                 onFocus={() => setHover({ kind: 'hex', id: hex.id })}

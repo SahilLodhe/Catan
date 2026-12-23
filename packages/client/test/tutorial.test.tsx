@@ -176,6 +176,9 @@ describe('isolated tutorial sandbox', () => {
     fireEvent.click(screen.getByRole('button', { name: /Roll fixed dice/ }));
     await screen.findByText('Bank shortage');
 
+    expect(screen.getByText('Dice result')).toBeTruthy();
+    expect(screen.getByText(new RegExp(`= ${target.total}$`))).toBeTruthy();
+    expect(screen.getByRole('button', { name: 'Skip →' }).hasAttribute('disabled')).toBe(true);
     expect(container.querySelector(`[data-tutorial-gained="${target.resource}"]`)).not.toBeNull();
     expect(screen.getByText('+1 gained')).toBeTruthy();
     expect(screen.getByText(/You collected 1/)).toBeTruthy();
