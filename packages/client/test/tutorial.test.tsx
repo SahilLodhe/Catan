@@ -15,6 +15,7 @@ import {
   TUTORIAL_BOT,
   TUTORIAL_PLAYER,
   TUTORIAL_STORAGE_KEY,
+  DEVELOPMENT_LESSON_VERSION,
   createTutorialGame,
   deterministicBotDiscard,
   bestSetupVertex,
@@ -24,6 +25,7 @@ import {
   tutorialSetPort,
   tutorialSetRoll,
   tutorialProductionTarget,
+  tutorialAdvanceTurn,
   writeTutorialProgress,
 } from '../src/lib/tutorial';
 
@@ -131,13 +133,82 @@ describe('isolated tutorial sandbox', () => {
     expect(second.container.querySelector(`[data-tutorial-port-house="${grainVertex}"]`)).not.toBeNull();
   });
 
-  it('rejects a newly purchased Knight until the tutorial advances its local turn', () => {
+  it('enforces one action development card per turn and allows both Road Building placements', () => {
     let game = createTutorialGame('development');
     game = applyAction(game, { type: 'BUY_DEV_CARD', playerId: TUTORIAL_PLAYER });
     const knight = { type: 'PLAY_KNIGHT', playerId: TUTORIAL_PLAYER } as const;
     expect(validateAction(game, knight)).toContain('no playable knight');
-    game = { ...game, turn: game.turn + 1 };
+    game = tutorialAdvanceTurn(game);
     expect(validateAction(game, knight)).toBeNull();
+    game = applyAction(game, knight);
+    const robberHex = game.board.hexes.find((hex) => hex.id !== game.robberHex && Object.entries(game.buildings).some(([vertex, building]) => building.owner !== TUTORIAL_PLAYER && hex.vertices.includes(vertex)));
+    if (!robberHex) throw new Error('Expected a hex beside the practice bot');
+    game = applyAction(game, { type: 'MOVE_ROBBER', playerId: TUTORIAL_PLAYER, hex: robberHex.id });
+    if (game.phase === 'steal') {
+      game = applyAction(game, { type: 'STEAL', playerId: TUTORIAL_PLAYER, victim: game.stealCandidates[0] });
+    }
+
+    expect(validateAction(game, { type: 'PLAY_ROAD_BUILDING', playerId: TUTORIAL_PLAYER })).toContain('already played');
+    game = tutorialAdvanceTurn(game);
+    game = applyAction(game, { type: 'PLAY_ROAD_BUILDING', playerId: TUTORIAL_PLAYER });
+    for (let placement = 0; placement < 2; placement++) {
+      const road = getLegalMoves(game, TUTORIAL_PLAYER).find((move) => move.type === 'BUILD_ROAD');
+      expect(road?.type).toBe('BUILD_ROAD');
+      if (!road || road.type !== 'BUILD_ROAD') throw new Error(`Expected free Road Building placement ${placement + 1}`);
+      game = applyAction(game, road);
+    }
+    expect(game.phase).toBe('main');
+    expect(game.freeRoads).toBe(0);
+    expect(validateAction(game, { type: 'PLAY_YEAR_OF_PLENTY', playerId: TUTORIAL_PLAYER, resources: ['grain', 'wool'] })).toContain('already played');
+
+    game = tutorialAdvanceTurn(game);
+    expect(validateAction(game, { type: 'PLAY_YEAR_OF_PLENTY', playerId: TUTORIAL_PLAYER, resources: ['grain', 'wool'] })).toBeNull();
+  });
+
+  it('guides the first and second Road Building roads as separate tutorial steps', async () => {
+    const game = createTutorialGame('development');
+    writeTutorialProgress({
+      version: 1,
+      completed: [],
+      runs: {
+        development: { game, step: 4, lessonVersion: DEVELOPMENT_LESSON_VERSION },
+      },
+    });
+    const { container } = render(<TutorialPage lessonId="development" />);
+
+    fireEvent.click(screen.getByRole('button', { name: 'Play Road Building' }));
+    await screen.findByRole('heading', { name: 'Place free road 1 of 2' });
+    for (const [stepTitle, nextTitle] of [
+      ['Place free road 1 of 2', 'Place free road 2 of 2'],
+      ['Place free road 2 of 2', 'Next turn: Year of Plenty'],
+    ]) {
+      expect(screen.getByRole('heading', { name: stepTitle })).toBeTruthy();
+      const currentGame = readTutorialProgress().runs.development.game;
+      const road = getLegalMoves(currentGame, TUTORIAL_PLAYER).find((move) => move.type === 'BUILD_ROAD');
+      expect(road?.type).toBe('BUILD_ROAD');
+      if (!road || road.type !== 'BUILD_ROAD') throw new Error('Expected a highlighted free road');
+      const target = container.querySelector(`[aria-label="Build a road here"][data-tutorial-target="edge:${road.edge}"]`);
+      expect(target).toBeTruthy();
+      fireEvent.click(target!);
+      await screen.findByRole('heading', { name: nextTitle });
+    }
+    expect(readTutorialProgress().runs.development.game.phase).toBe('main');
+  });
+
+  it('resets saved progress from the previous development-card lesson sequence', async () => {
+    const oldGame = createTutorialGame('development');
+    writeTutorialProgress({
+      version: 1,
+      completed: ['development'],
+      runs: { development: { game: oldGame, step: 6 } },
+    });
+    render(<TutorialPage lessonId="development" />);
+    await waitFor(() => {
+      expect(readTutorialProgress().runs.development.step).toBe(0);
+      expect(readTutorialProgress().runs.development.lessonVersion).toBe(DEVELOPMENT_LESSON_VERSION);
+      expect(readTutorialProgress().completed).not.toContain('development');
+    });
+    expect(screen.getByRole('heading', { name: 'Buy a Knight' })).toBeTruthy();
   });
 
   it('persists and resets only tutorial progress in local storage', () => {
