@@ -276,7 +276,8 @@ export function Board({ board, view, me, moves, armed, onAct, mark = null, spotl
         {/* Robber destinations. */}
         {layout.hexes.map(({ hex, points, c }) => {
           const action = hTargets.get(hex.id);
-          if (!action && !onAttempt) return null;
+          const canAttempt = Boolean(onAttempt && spotlight?.kind === 'hex');
+          if (!action && !canAttempt) return null;
           const hot = hover?.kind === 'hex' && hover.id === hex.id;
           const focused = spotlight?.kind === 'hex' && spotlight.id === hex.id;
           const current = hex.id === view.robberHex;
@@ -288,12 +289,12 @@ export function Board({ board, view, me, moves, armed, onAct, mark = null, spotl
                 stroke={focused ? '#fff' : action ? '#fff' : 'transparent'}
                 strokeWidth={focused ? 4 : hot ? 3 : 2}
                 strokeDasharray={hot || focused ? undefined : '5 4'}
-                className={cx((action || onAttempt) && !current && 'cursor-pointer', action && !hot && !focused && 'target-pulse')}
-                {...(action || onAttempt ? { role: 'button', tabIndex: 0, 'aria-label': `Move the robber to the ${TERRAIN_LABEL[hex.terrain]} hex`, 'data-tutorial-target': `hex:${hex.id}` } : {})}
+                className={cx((action || canAttempt) && !current && 'cursor-pointer', action && !hot && !focused && 'target-pulse')}
+                {...(action || canAttempt ? { role: 'button', tabIndex: 0, 'aria-label': `Move the robber to the ${TERRAIN_LABEL[hex.terrain]} hex`, 'data-tutorial-target': `hex:${hex.id}` } : {})}
                 onPointerEnter={() => setHover({ kind: 'hex', id: hex.id })}
                 onFocus={() => setHover({ kind: 'hex', id: hex.id })}
-                onClick={() => action ? onAct(action) : onAttempt?.({ kind: 'hex', id: hex.id })}
-                onKeyDown={(ev) => (ev.key === 'Enter' || ev.key === ' ') && (action ? onAct(action) : onAttempt?.({ kind: 'hex', id: hex.id }))}
+                onClick={() => action ? onAct(action) : canAttempt && onAttempt?.({ kind: 'hex', id: hex.id })}
+                onKeyDown={(ev) => (ev.key === 'Enter' || ev.key === ' ') && (action ? onAct(action) : canAttempt && onAttempt?.({ kind: 'hex', id: hex.id }))}
               />
               {hot && <Robber at={robberAt(c)} ghost />}
             </g>

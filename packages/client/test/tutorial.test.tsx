@@ -129,6 +129,7 @@ describe('isolated tutorial sandbox', () => {
     if (!best) throw new Error('Expected a legal tutorial setup spot');
     const { container } = render(<TutorialPage lessonId="setup" />);
 
+    expect(container.querySelector('[aria-label^="Move the robber to"]')).toBeNull();
     await waitFor(() => expect(container.querySelector(`[data-tutorial-target="vertex:${best}"][role="button"]`)).toBeTruthy());
     fireEvent.click(container.querySelector(`[data-tutorial-target="vertex:${best}"][role="button"]`)!);
     await screen.findByText('Connect your road');
