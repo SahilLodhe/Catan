@@ -229,7 +229,7 @@ describe('account screens', () => {
     expect(screen.getByRole('heading', { name: 'Sign in' })).toBeTruthy();
   });
 
-  it('shows the Catanist welcome modal once per device before opening the tutorial', () => {
+  it('shows the Rookie welcome modal once per device before opening the tutorial', () => {
     localStorage.removeItem('hex.tutorialWelcomeSeen.v1');
     window.location.hash = '#/dashboard';
     const renderShell = () => render(<pages.Shell><p>page</p></pages.Shell>);
@@ -237,7 +237,7 @@ describe('account screens', () => {
 
     fireEvent.click(screen.getByRole('link', { name: 'Tutorial' }));
     expect(screen.getByRole('dialog', { name: 'Catan tutorial welcome' })).toBeTruthy();
-    expect(screen.getByText('Hey, Catanist—ready to learn how to win?')).toBeTruthy();
+    expect(screen.getByText('Hey, fatty to learn how to win?')).toBeTruthy();
     expect(window.location.hash).toBe('#/dashboard');
 
     fireEvent.click(screen.getByRole('button', { name: 'Let’s learn' }));
