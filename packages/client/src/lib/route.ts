@@ -6,6 +6,7 @@ export type Route =
   | { name: 'dashboard' }
   | { name: 'friends' }
   | { name: 'games' }
+  | { name: 'tutorial'; lessonId?: string }
   | { name: 'game'; id: string }
   | { name: 'profile'; id: string | null };
 
@@ -17,6 +18,7 @@ export function parseRoute(hash: string): Route {
     case 'dashboard': return { name: 'dashboard' };
     case 'friends': return { name: 'friends' };
     case 'games': return second ? { name: 'game', id: second } : { name: 'games' };
+    case 'tutorial': return { name: 'tutorial', ...(second ? { lessonId: second } : {}) };
     case 'profile': return { name: 'profile', id: second ?? null };
     default: return { name: 'play' };
   }

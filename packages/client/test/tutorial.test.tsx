@@ -1,0 +1,149 @@
+// @vitest-environment jsdom
+import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
+import { afterEach, describe, expect, it, vi } from 'vitest';
+import {
+  applyAction,
+  getLegalMoves,
+  tradeRatio,
+  validateAction,
+  vertexPips,
+} from '@hex/shared';
+import { TutorialPage } from '../src/components/Tutorial';
+import { store } from '../src/store';
+import { parseRoute } from '../src/lib/route';
+import {
+  TUTORIAL_BOT,
+  TUTORIAL_PLAYER,
+  TUTORIAL_STORAGE_KEY,
+  createTutorialGame,
+  deterministicBotDiscard,
+  bestSetupVertex,
+  readTutorialProgress,
+  resetTutorialProgress,
+  tutorialSetPort,
+  tutorialSetRoll,
+  writeTutorialProgress,
+} from '../src/lib/tutorial';
+
+afterEach(() => {
+  cleanup();
+  localStorage.clear();
+  vi.restoreAllMocks();
+});
+
+describe('isolated tutorial sandbox', () => {
+  it('uses the shared rules for legal setup, distance, and a deterministic high-pip choice', () => {
+    let game = createTutorialGame('setup');
+    const legal = getLegalMoves(game, TUTORIAL_PLAYER).filter((move) => move.type === 'PLACE_SETTLEMENT');
+    const best = legal.sort((a, b) => (b.type === 'PLACE_SETTLEMENT' ? vertexPips(game.board, b.vertex) : 0) - (a.type === 'PLACE_SETTLEMENT' ? vertexPips(game.board, a.vertex) : 0))[0];
+    expect(best?.type).toBe('PLACE_SETTLEMENT');
+    if (!best || best.type !== 'PLACE_SETTLEMENT') throw new Error('Expected a legal setup settlement');
+    expect(game.board.vertices[best.vertex].hexes.some((id) => game.board.hexById[id].token === 6 || game.board.hexById[id].token === 8)).toBe(true);
+    game = applyAction(game, best);
+    expect(game.setup?.step).toBe('road');
+    const adjacent = game.board.vertices[best.vertex].neighbors[0];
+    const setupAgain = { ...game, setup: { ...game.setup!, step: 'settlement' as const, lastSettlement: null } };
+    expect(validateAction(setupAgain, { type: 'PLACE_SETTLEMENT', playerId: TUTORIAL_PLAYER, vertex: adjacent })).toContain('distance');
+  });
+
+  it('applies deterministic production and a 7-card discard in local game state', () => {
+    const resources = createTutorialGame('resources');
+    const roll = { type: 'ROLL_DICE', playerId: TUTORIAL_PLAYER } as const;
+    const first = applyAction(resources, roll);
+    const second = applyAction(resources, roll);
+    expect(first.dice).toEqual(second.dice);
+    expect(first.dice?.[0] + first.dice?.[1]).toBe(resources.board.hexes.find((hex) => hex.token === 6 || hex.token === 8)?.token);
+    expect(first.actionLog.at(-1)?.events.some((event) => event.type === 'PRODUCTION')).toBe(true);
+
+    let robber = createTutorialGame('robber');
+    robber = applyAction(robber, roll);
+    expect(robber.dice?.[0] + robber.dice?.[1]).toBe(7);
+    expect(robber.pendingDiscards[TUTORIAL_PLAYER]).toBe(4);
+    expect(robber.pendingDiscards[TUTORIAL_BOT]).toBe(4);
+    const discard = { brick: 2, lumber: 2, wool: 0, grain: 0, ore: 0 };
+    robber = applyAction(robber, { type: 'DISCARD', playerId: TUTORIAL_PLAYER, resources: discard });
+    robber = deterministicBotDiscard(robber, TUTORIAL_BOT);
+    expect(robber.phase).toBe('robber');
+  });
+
+  it('uses real costs and awards the Longest Road bonus only after five connected segments', () => {
+    let game = createTutorialGame('building');
+    expect(game.longestRoad.lengths[TUTORIAL_PLAYER]).toBe(4);
+    const settlement = getLegalMoves(game, TUTORIAL_PLAYER).find((move) => move.type === 'BUILD_SETTLEMENT');
+    expect(settlement?.type).toBe('BUILD_SETTLEMENT');
+    if (!settlement || settlement.type !== 'BUILD_SETTLEMENT') throw new Error('Expected a legal settlement');
+    game = applyAction(game, settlement);
+    const city = getLegalMoves(game, TUTORIAL_PLAYER).find((move) => move.type === 'BUILD_CITY' && move.vertex === settlement.vertex);
+    expect(city?.type).toBe('BUILD_CITY');
+    if (!city || city.type !== 'BUILD_CITY') throw new Error('Expected a legal city upgrade');
+    game = applyAction(game, city);
+    const road = getLegalMoves(game, TUTORIAL_PLAYER).find((move) => move.type === 'BUILD_ROAD' && game.board.edges[move.edge].vertices.some((vertex) => game.board.vertices[vertex].edges.some((edge) => game.roads[edge] === TUTORIAL_PLAYER)));
+    expect(road?.type).toBe('BUILD_ROAD');
+    if (!road || road.type !== 'BUILD_ROAD') throw new Error('Expected a legal road');
+    game = applyAction(game, road);
+    expect(game.longestRoad.lengths[TUTORIAL_PLAYER]).toBe(5);
+    expect(game.longestRoad.holder).toBe(TUTORIAL_PLAYER);
+  });
+
+  it('demonstrates 4:1, 3:1, and matching 2:1 port rates using the engine', () => {
+    let game = createTutorialGame('trading');
+    expect(tradeRatio(game, TUTORIAL_PLAYER, 'brick')).toBe(4);
+    game = tutorialSetPort(game, 'generic');
+    expect(tradeRatio(game, TUTORIAL_PLAYER, 'wool')).toBe(3);
+    game = tutorialSetPort(game, 'grain');
+    expect(tradeRatio(game, TUTORIAL_PLAYER, 'grain')).toBe(2);
+  });
+
+  it('rejects a newly purchased Knight until the tutorial advances its local turn', () => {
+    let game = createTutorialGame('development');
+    game = applyAction(game, { type: 'BUY_DEV_CARD', playerId: TUTORIAL_PLAYER });
+    const knight = { type: 'PLAY_KNIGHT', playerId: TUTORIAL_PLAYER } as const;
+    expect(validateAction(game, knight)).toContain('no playable knight');
+    game = { ...game, turn: game.turn + 1 };
+    expect(validateAction(game, knight)).toBeNull();
+  });
+
+  it('persists and resets only tutorial progress in local storage', () => {
+    const progress = { version: 1 as const, completed: ['setup'], runs: {} };
+    writeTutorialProgress(progress);
+    expect(localStorage.getItem(TUTORIAL_STORAGE_KEY)).toContain('"setup"');
+    expect(readTutorialProgress()).toEqual(progress);
+    resetTutorialProgress();
+    expect(readTutorialProgress()).toEqual({ version: 1, completed: [], runs: {} });
+  });
+
+  it('renders the tutorial without making an HTTP request to the live server', () => {
+    const fetch = vi.spyOn(globalThis, 'fetch');
+    const liveState = store.getState();
+    render(<TutorialPage lessonId="setup" />);
+    expect(screen.getByRole('heading', { name: 'Choose a productive settlement spot' })).toBeTruthy();
+    expect(fetch).not.toHaveBeenCalled();
+    expect(store.getState()).toBe(liveState);
+  });
+
+  it('completes setup with real local board actions and saves completion only in tutorial progress', async () => {
+    const fetch = vi.spyOn(globalThis, 'fetch');
+    const liveState = store.getState();
+    const game = createTutorialGame('setup');
+    const best = bestSetupVertex(game);
+    if (!best) throw new Error('Expected a legal tutorial setup spot');
+    const { container } = render(<TutorialPage lessonId="setup" />);
+
+    await waitFor(() => expect(container.querySelector(`[data-tutorial-target="vertex:${best}"][role="button"]`)).toBeTruthy());
+    fireEvent.click(container.querySelector(`[data-tutorial-target="vertex:${best}"][role="button"]`)!);
+    await screen.findByText('Connect your road');
+    const road = container.querySelector('[aria-label="Build a road here"]');
+    expect(road).toBeTruthy();
+    fireEvent.click(road!);
+
+    await screen.findByRole('heading', { name: 'Lesson complete' });
+    expect(readTutorialProgress().completed).toContain('setup');
+    expect(fetch).not.toHaveBeenCalled();
+    expect(store.getState()).toBe(liveState);
+  });
+
+  it('routes tutorial landing and lesson URLs separately from live play', () => {
+    expect(parseRoute('#/tutorial')).toEqual({ name: 'tutorial' });
+    expect(parseRoute('#/tutorial/robber')).toEqual({ name: 'tutorial', lessonId: 'robber' });
+  });
+});
