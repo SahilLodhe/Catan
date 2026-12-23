@@ -7,7 +7,7 @@ import { RES, TERRAIN_FILL, TERRAIN_LABEL, cx, playerColor } from '../lib/theme'
 export type Armed = 'road' | 'settlement' | 'city' | null;
 
 type Hover = { kind: 'vertex'; id: VertexId } | { kind: 'edge'; id: EdgeId } | { kind: 'hex'; id: HexId } | null;
-export type BoardSpot = Exclude<Hover, null>;
+export type BoardSpot = Exclude<Hover, null> | { kind: 'port'; id: EdgeId };
 type VertexTarget = { kind: 'settlement' | 'city'; action: Action };
 
 interface Props {
@@ -147,14 +147,19 @@ export function Board({ board, view, me, moves, armed, onAct, mark = null, spotl
           </g>
         ))}
 
-        {layout.ports.map((p, i) => {
+        {layout.ports.map((p) => {
           const res = p.type === 'generic' ? null : p.type; // null = 3:1 any-resource port
+          const focused = spotlight?.kind === 'port' && spotlight.id === p.id;
           return (
-            <g key={i} pointerEvents="none">
+            <g key={p.id} pointerEvents="none" data-tutorial-target={focused ? `port:${p.id}` : undefined}>
               <title>{res ? `2:1 ${RES[res].label} port` : '3:1 port: trade any 3 identical resources for 1'}</title>
+              {focused && <circle cx={p.badge.x} cy={p.badge.y} r={S * 0.55} fill="rgba(255,255,255,0.2)" stroke="#fff" strokeWidth={3} className="transition-all duration-700" />}
               <line x1={p.a.x} y1={p.a.y} x2={p.badge.x} y2={p.badge.y} stroke="#d7c38a" strokeWidth={2} strokeLinecap="round" />
               <line x1={p.b.x} y1={p.b.y} x2={p.badge.x} y2={p.badge.y} stroke="#d7c38a" strokeWidth={2} strokeLinecap="round" />
               <circle cx={p.badge.x} cy={p.badge.y} r={S * 0.38} fill="#1b2a36" stroke={res ? RES[res].color : '#d7c38a'} strokeWidth={2.4} />
+              {focused && p.vertices.map((vertex) => view.buildings[vertex]?.owner === me && (
+                <circle key={vertex} cx={layout.vertex[vertex].x} cy={layout.vertex[vertex].y} r={S * 0.45} fill="rgba(255,255,255,0.16)" stroke="#fff" strokeWidth={3} data-tutorial-port-house={vertex} className="transition-all duration-700" />
+              ))}
               <text x={p.badge.x} y={p.badge.y - (res ? 3 : 0)} textAnchor="middle" dominantBaseline="central" fontSize={S * 0.27} fontWeight={700} fill="#f3e9cf">
                 {res ? '2:1' : '3:1'}
               </text>

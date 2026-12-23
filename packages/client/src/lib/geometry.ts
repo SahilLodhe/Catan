@@ -17,7 +17,9 @@ export interface HexLayout {
   points: string;
 }
 export interface PortLayout {
+  id: EdgeId;
   type: PortType;
+  vertices: [VertexId, VertexId];
   badge: Pt;
   a: Pt;
   b: Pt;
@@ -53,7 +55,7 @@ export function buildLayout(board: Board): Layout {
     const m = { x: (a.x + b.x) / 2, y: (a.y + b.y) / 2 };
     const d = { x: m.x - centre.x, y: m.y - centre.y };
     const len = Math.hypot(d.x, d.y) || 1;
-    return { type: p.type, a, b, badge: { x: m.x + (d.x / len) * S * 1.0, y: m.y + (d.y / len) * S * 1.0 } };
+    return { id: p.edge, type: p.type, vertices: p.vertices, a, b, badge: { x: m.x + (d.x / len) * S * 1.0, y: m.y + (d.y / len) * S * 1.0 } };
   });
 
   const xs = [...Object.values(vertex).map((p) => p.x), ...ports.map((p) => p.badge.x)];
