@@ -31,6 +31,7 @@ import {
   readTutorialProgress,
   resetTutorialProgress,
   tutorialAction,
+  tutorialProductionTarget,
   tutorialResetResources,
   tutorialSetPort,
   tutorialSetRoll,
@@ -58,6 +59,11 @@ function initialLoad(): { progress: TutorialProgress; error: string | null } {
   } catch (e) {
     return { progress: emptyTutorialProgress(), error: e instanceof Error ? e.message : 'Could not read saved tutorial progress.' };
   }
+}
+
+function createLessonGame(lessonId: string, progress: TutorialProgress): GameState {
+  const setupGame = lessonId === 'resources' ? progress.runs.setup?.game : undefined;
+  return createTutorialGame(lessonId, setupGame);
 }
 
 function TutorialSpotlight({ target }: { target: string | null }) {
@@ -212,11 +218,18 @@ function renderRecentEvents(game: GameState): string[] {
   });
 }
 
-function HandAndStatus({ game, view }: { game: GameState; view: PublicGameView }) {
+function recentProductionGains(game: GameState): Partial<Record<Resource, number>> {
+  const event = game.actionLog.slice().reverse().flatMap((entry) => entry.events).find((candidate) => candidate.type === 'PRODUCTION');
+  if (!event) return {};
+  const received = event.received as Record<string, Partial<Record<Resource, number>>> | undefined;
+  return received?.[TUTORIAL_PLAYER] ?? {};
+}
+
+function HandAndStatus({ game, view, highlightResources }: { game: GameState; view: PublicGameView; highlightResources?: Partial<Record<Resource, number>> }) {
   const me = game.players.find((player) => player.id === TUTORIAL_PLAYER)!;
   return (
     <div className="flex flex-col gap-3">
-      <Card title="Practice hand" className="p-3"><Hand view={view} me={TUTORIAL_PLAYER} /></Card>
+      <Card title="Practice hand" className="p-3"><Hand view={view} me={TUTORIAL_PLAYER} highlightResources={highlightResources} /></Card>
       <Card title="Bank supply" className="p-3">
         <div className="flex flex-wrap gap-x-3 gap-y-1 text-xs text-ink2">
           {RESOURCES.map((resource) => <span key={resource}>{RES[resource].emoji} {game.bank[resource]}</span>)}
@@ -354,8 +367,9 @@ function ActiveLesson({
     if (lesson.id === 'resources' && action.type === 'ROLL_DICE') {
       if (step === 0) {
         const total = next.dice![0] + next.dice![1];
-        const hex = next.board.hexes.find((candidate) => candidate.token === total && candidate.vertices.some((vertex) => next.buildings[vertex]?.owner === TUTORIAL_PLAYER));
-        if (hex) next.bank[hex.terrain as Resource] = 0;
+        const target = tutorialProductionTarget(next);
+        if (target.total !== total) throw new Error(`The fixed resources roll was ${total}, expected ${target.total}`);
+        next.bank[target.resource] = 0;
         next = tutorialSetRoll(next, total);
         save(next, 1);
       } else {
@@ -583,7 +597,10 @@ function ActiveLesson({
   const lastEvents = renderRecentEvents(game);
   const isDiscarding = lesson.id === 'robber' && game.phase === 'discard' && Boolean(game.pendingDiscards[TUTORIAL_PLAYER]);
   const currentPlayer = game.players.find((player) => player.id === TUTORIAL_PLAYER)!;
-  const spotlightTarget = target ? controlTarget : controlTarget ? `button:${controlTarget}` : null;
+  const spotlightTarget = lesson.id === 'resources' && step === 1
+    ? null
+    : target ? controlTarget : controlTarget ? `button:${controlTarget}` : null;
+  const highlightedResources = lesson.id === 'resources' && step === 1 ? recentProductionGains(game) : undefined;
 
   if (isComplete) {
     return (
@@ -627,7 +644,7 @@ function ActiveLesson({
               spotlight={target}
             />
           </section>
-          <HandAndStatus game={game} view={view} />
+          <HandAndStatus game={game} view={view} highlightResources={highlightedResources} />
           {lastEvents.length > 0 && <p role="status" className="rounded-md border border-good/40 bg-good/10 px-3 py-2 text-sm text-good">{lastEvents.at(-1)}</p>}
         </div>
 
@@ -735,11 +752,16 @@ function PracticeControls({
     return <p className="text-sm text-good">Great opening: settlement plus a connected road. The rest of the table’s setup remains isolated in this tutorial.</p>;
   }
   if (lesson.id === 'resources') {
+    const target = tutorialProductionTarget(game);
+    const gained = recentProductionGains(game)[target.resource] ?? 0;
     return (
       <>
-        <p className="text-xs text-ink2">The seeded dice are fixed for repeatable practice.</p>
+        <p className="text-xs text-ink2">Your settlement touches a {target.total} {RES[target.resource].label} hex. The fixed roll is {target.total}.</p>
+        <p className="text-xs text-ink2">{step === 0
+          ? `The bank will give you 1 ${RES[target.resource].label}. Roll now to watch it enter your hand.`
+          : `The first roll gave you ${gained} ${RES[target.resource].label}, shown highlighted in your hand. The bank is now out of ${RES[target.resource].label}.`}</p>
         {targetButton('roll', '🎲 Roll fixed dice', () => onAction({ type: 'ROLL_DICE', playerId: me }), 'primary')}
-        <p className="text-xs text-ink2">Resource stocks are shown above. The next fixed roll demonstrates a bank shortage.</p>
+        {step === 1 && <p className="text-xs text-ink2">Roll again to see the shortage: the dice match, but the empty bank cannot pay.</p>}
       </>
     );
   }
@@ -813,7 +835,7 @@ export function TutorialPage({ lessonId }: { lessonId?: string }) {
   const [progress, setProgress] = useState(loaded.progress);
   const [storageError, setStorageError] = useState(loaded.error);
   const lesson = TUTORIAL_LESSONS.find((candidate) => candidate.id === lessonId);
-  const run = lesson ? progress.runs[lesson.id] ?? { game: createTutorialGame(lesson.id), step: 0 } : null;
+  const run = lesson ? progress.runs[lesson.id] ?? { game: createLessonGame(lesson.id, progress), step: 0 } : null;
 
   function persist(next: TutorialProgress): void {
     setProgress(next);
@@ -827,12 +849,28 @@ export function TutorialPage({ lessonId }: { lessonId?: string }) {
 
   useEffect(() => {
     if (!lesson || progress.runs[lesson.id]) return;
-    persist({ ...progress, runs: { ...progress.runs, [lesson.id]: { game: createTutorialGame(lesson.id), step: 0 } } });
+    persist({ ...progress, runs: { ...progress.runs, [lesson.id]: { game: createLessonGame(lesson.id, progress), step: 0 } } });
+  }, [lesson, progress]);
+
+  useEffect(() => {
+    if (lesson?.id !== 'resources') return;
+    const savedRun = progress.runs.resources;
+    const setupGame = progress.runs.setup?.game;
+    if (!savedRun || savedRun.step !== 0 || !setupGame) return;
+    const setupVertex = Object.entries(setupGame.buildings).find(([, building]) => building.owner === TUTORIAL_PLAYER && building.type === 'settlement')?.[0];
+    if (!setupVertex || savedRun.game.buildings[setupVertex]?.owner === TUTORIAL_PLAYER && savedRun.game.buildings[setupVertex]?.type === 'settlement') return;
+    persist({
+      ...progress,
+      runs: {
+        ...progress.runs,
+        resources: { ...savedRun, game: createTutorialGame('resources', setupGame) },
+      },
+    });
   }, [lesson, progress]);
 
   function start(lessonToStart: TutorialLesson, restart = false): void {
     const activeRun = restart || !progress.runs[lessonToStart.id]
-      ? { game: createTutorialGame(lessonToStart.id), step: 0 }
+      ? { game: createLessonGame(lessonToStart.id, progress), step: 0 }
       : progress.runs[lessonToStart.id];
     const completed = restart ? progress.completed.filter((id) => id !== lessonToStart.id) : progress.completed;
     persist({ ...progress, completed, runs: { ...progress.runs, [lessonToStart.id]: activeRun } });

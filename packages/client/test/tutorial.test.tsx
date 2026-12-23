@@ -22,6 +22,7 @@ import {
   resetTutorialProgress,
   tutorialSetPort,
   tutorialSetRoll,
+  tutorialProductionTarget,
   writeTutorialProgress,
 } from '../src/lib/tutorial';
 
@@ -48,11 +49,14 @@ describe('isolated tutorial sandbox', () => {
 
   it('applies deterministic production and a 7-card discard in local game state', () => {
     const resources = createTutorialGame('resources');
+    const target = tutorialProductionTarget(resources);
     const roll = { type: 'ROLL_DICE', playerId: TUTORIAL_PLAYER } as const;
     const first = applyAction(resources, roll);
     const second = applyAction(resources, roll);
     expect(first.dice).toEqual(second.dice);
-    expect(first.dice?.[0] + first.dice?.[1]).toBe(resources.board.hexes.find((hex) => hex.token === 6 || hex.token === 8)?.token);
+    expect(first.dice?.[0] + first.dice?.[1]).toBe(target.total);
+    expect(resources.board.vertices[target.vertex].hexes).toContain(target.hexId);
+    expect(first.players[0].resources[target.resource]).toBe(1);
     expect(first.actionLog.at(-1)?.events.some((event) => event.type === 'PRODUCTION')).toBe(true);
 
     let robber = createTutorialGame('robber');
@@ -141,6 +145,41 @@ describe('isolated tutorial sandbox', () => {
     expect(readTutorialProgress().completed).toContain('setup');
     expect(fetch).not.toHaveBeenCalled();
     expect(store.getState()).toBe(liveState);
+  });
+
+  it('carries the lesson 1 settlement into resources and highlights guaranteed production', async () => {
+    let setup = createTutorialGame('setup');
+    const oldResourcesGame = createTutorialGame('resources');
+    const oldVertex = tutorialProductionTarget(oldResourcesGame).vertex;
+    const settlement = getLegalMoves(setup, TUTORIAL_PLAYER).find((move) => move.type === 'PLACE_SETTLEMENT' && move.vertex !== oldVertex);
+    expect(settlement?.type).toBe('PLACE_SETTLEMENT');
+    if (!settlement || settlement.type !== 'PLACE_SETTLEMENT') throw new Error('Expected a different legal setup settlement');
+    setup = applyAction(setup, settlement);
+    const road = getLegalMoves(setup, TUTORIAL_PLAYER).find((move) => move.type === 'PLACE_ROAD');
+    expect(road?.type).toBe('PLACE_ROAD');
+    if (!road || road.type !== 'PLACE_ROAD') throw new Error('Expected a legal setup road');
+    setup = applyAction(setup, road);
+
+    writeTutorialProgress({
+      version: 1,
+      completed: [],
+      runs: {
+        setup: { game: setup, step: 2 },
+        resources: { game: oldResourcesGame, step: 0 },
+      },
+    });
+    const { container } = render(<TutorialPage lessonId="resources" />);
+    await waitFor(() => expect(readTutorialProgress().runs.resources.game.buildings[settlement.vertex]).toEqual(setup.buildings[settlement.vertex]));
+
+    const game = readTutorialProgress().runs.resources.game;
+    const target = tutorialProductionTarget(game);
+    fireEvent.click(screen.getByRole('button', { name: /Roll fixed dice/ }));
+    await screen.findByText('Bank shortage');
+
+    expect(container.querySelector(`[data-tutorial-gained="${target.resource}"]`)).not.toBeNull();
+    expect(screen.getByText('+1 gained')).toBeTruthy();
+    expect(screen.getByText(/You collected 1/)).toBeTruthy();
+    expect(screen.getByText(new RegExp(`Your settlement touches a ${target.total} ${target.resource === 'ore' ? 'Ore' : target.resource[0].toUpperCase() + target.resource.slice(1)} hex`))).toBeTruthy();
   });
 
   it('routes tutorial landing and lesson URLs separately from live play', () => {
