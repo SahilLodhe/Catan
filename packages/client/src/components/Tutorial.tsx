@@ -40,7 +40,7 @@ import {
 } from '../lib/tutorial';
 
 type Feedback = { message: string; bestAction?: Action; bestMove?: () => void };
-type SpotTarget = { kind: 'vertex' | 'edge' | 'hex'; id: string };
+type SpotTarget = { kind: 'vertex' | 'edge' | 'hex' | 'port'; id: string };
 type ResourceRevealStage = 'idle' | 'dice' | 'board' | 'hand' | 'done';
 
 const ruleMessage = (reason: string): string => {
@@ -186,6 +186,11 @@ function boardSpotFor(game: GameState, lessonId: string, step: number): SpotTarg
       const path = Object.keys(game.board.edges).find((id) => !game.roads[id] && game.board.edges[id].vertices.some((vertex) => Object.values(game.roads).includes(TUTORIAL_PLAYER) && game.board.vertices[vertex].edges.some((near) => game.roads[near] === TUTORIAL_PLAYER)));
       return path ? { kind: 'edge', id: path } : null;
     }
+  }
+  if (lessonId === 'trading' && (step === 1 || step === 2)) {
+    const type = step === 1 ? 'generic' : 'grain';
+    const port = game.board.ports.find((candidate) => candidate.type === type);
+    return port ? { kind: 'port', id: port.edge } : null;
   }
   if (lessonId === 'robber' && step === 2 || lessonId === 'development' && step === 3 && game.phase === 'robber') {
     const hex = game.board.hexes.find((candidate) => candidate.id !== game.robberHex && Object.entries(game.buildings).some(([vertex, building]) => building.owner !== TUTORIAL_PLAYER && candidate.vertices.includes(vertex)));
@@ -632,7 +637,9 @@ function ActiveLesson({
         : resourceRevealStage === 'done'
           ? null
           : 'resources-result'
-    : target ? controlTarget : controlTarget ? `button:${controlTarget}` : null;
+    : lesson.id === 'trading' && target?.kind === 'port'
+      ? null
+      : target ? controlTarget : controlTarget ? `button:${controlTarget}` : null;
   const highlightedResources = lesson.id === 'resources' && step === 1 ? recentProductionGains(game) : undefined;
   const boardSpotlight = lesson.id === 'resources' && step === 1 && resourceRevealStage === 'board' && productionTarget
     ? { kind: 'hex' as const, id: productionTarget.hexId }

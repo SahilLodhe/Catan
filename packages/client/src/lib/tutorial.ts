@@ -207,16 +207,15 @@ function seedRoadNetwork(state: GameState, roadCount: number): { vertices: strin
 function portVertex(state: GameState, type: 'generic' | Resource): string {
   const port = state.board.ports.find((candidate) => candidate.type === type);
   if (!port) throw new Error(`The fixed tutorial board has no ${type} port`);
-  return port.vertices[0];
+  const vertex = port.vertices.find((candidate) => !state.buildings[candidate]);
+  if (!vertex) throw new Error(`The fixed tutorial board has no open vertex on the ${type} port`);
+  return vertex;
 }
 
 function setPortSettlement(state: GameState, type: 'generic' | Resource): void {
   const vertex = portVertex(state, type);
-  const current = state.buildings[vertex];
-  if (!current) {
-    state.buildings[vertex] = { owner: TUTORIAL_PLAYER, type: 'settlement' };
-    state.players[0].settlementsLeft--;
-  }
+  state.buildings[vertex] = { owner: TUTORIAL_PLAYER, type: 'settlement' };
+  state.players[0].settlementsLeft--;
 }
 
 export function tutorialProductionTarget(state: GameState): { vertex: string; hexId: string; total: number; resource: Resource } {

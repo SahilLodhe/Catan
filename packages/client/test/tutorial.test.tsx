@@ -20,6 +20,7 @@ import {
   bestSetupVertex,
   readTutorialProgress,
   resetTutorialProgress,
+  tutorialResetResources,
   tutorialSetPort,
   tutorialSetRoll,
   tutorialProductionTarget,
@@ -96,6 +97,38 @@ describe('isolated tutorial sandbox', () => {
     expect(tradeRatio(game, TUTORIAL_PLAYER, 'wool')).toBe(3);
     game = tutorialSetPort(game, 'grain');
     expect(tradeRatio(game, TUTORIAL_PLAYER, 'grain')).toBe(2);
+  });
+
+  it('highlights the port and its settlement during the 3:1 and 2:1 trading steps', () => {
+    let game = createTutorialGame('trading');
+    game = tutorialSetPort(game, 'generic');
+    game = tutorialResetResources(game, TUTORIAL_PLAYER, { wool: 3 });
+    const genericPort = game.board.ports.find((port) => port.type === 'generic');
+    expect(genericPort).toBeTruthy();
+    if (!genericPort) throw new Error('Expected a generic port');
+    const genericVertex = genericPort.vertices.find((vertex) => game.buildings[vertex]?.owner === TUTORIAL_PLAYER);
+    expect(genericVertex).toBeTruthy();
+    if (!genericVertex) throw new Error('Expected a settlement on the generic port');
+
+    writeTutorialProgress({ version: 1, completed: [], runs: { trading: { game, step: 1 } } });
+    const first = render(<TutorialPage lessonId="trading" />);
+    expect(first.container.querySelector(`[data-tutorial-target="port:${genericPort.edge}"]`)).not.toBeNull();
+    expect(first.container.querySelector(`[data-tutorial-port-house="${genericVertex}"]`)).not.toBeNull();
+    cleanup();
+
+    game = tutorialSetPort(game, 'grain');
+    game = tutorialResetResources(game, TUTORIAL_PLAYER, { grain: 2 });
+    const grainPort = game.board.ports.find((port) => port.type === 'grain');
+    expect(grainPort).toBeTruthy();
+    if (!grainPort) throw new Error('Expected a grain port');
+    const grainVertex = grainPort.vertices.find((vertex) => game.buildings[vertex]?.owner === TUTORIAL_PLAYER);
+    expect(grainVertex).toBeTruthy();
+    if (!grainVertex) throw new Error('Expected a settlement on the grain port');
+
+    writeTutorialProgress({ version: 1, completed: [], runs: { trading: { game, step: 2 } } });
+    const second = render(<TutorialPage lessonId="trading" />);
+    expect(second.container.querySelector(`[data-tutorial-target="port:${grainPort.edge}"]`)).not.toBeNull();
+    expect(second.container.querySelector(`[data-tutorial-port-house="${grainVertex}"]`)).not.toBeNull();
   });
 
   it('rejects a newly purchased Knight until the tutorial advances its local turn', () => {
