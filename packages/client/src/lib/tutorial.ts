@@ -11,6 +11,7 @@ import {
 
 export const TUTORIAL_STORAGE_KEY = 'hex.tutorial.v1';
 export const DEVELOPMENT_LESSON_VERSION = 2;
+export const STRATEGY_LESSON_VERSION = 2;
 export const TUTORIAL_PLAYER = 'tutorial-player';
 export const TUTORIAL_BOT = 'tutorial-bot';
 export const TUTORIAL_BOT_TWO = 'tutorial-bot-two';
@@ -102,11 +103,12 @@ export const TUTORIAL_LESSONS: TutorialLesson[] = [
   {
     id: 'strategy',
     title: 'Race to 10 victory points',
-    summary: 'Compare two scoring engines, protect tempo, and choose the less-contested 2-VP bonus.',
+    summary: 'Choose a scoring route, protect your hand, and target one achievable 2-VP bonus.',
     steps: [
-      { title: 'Pick a scoring engine', body: 'Ore–wheat–sheep supports cities (2 VP each), development cards, Knights, and Largest Army (+2 VP). Expansion uses settlements (1 VP each) and roads toward Longest Road (+2 VP).', hint: 'Choose the plan that best matches the resources your opening settlements produce.' },
-      { title: 'Do not hoard past seven', body: 'A 7 can cost half your hand. Spend or trade surplus cards before ending a turn when it helps your plan.', hint: 'Use the suggested bank trade to reduce this practice hand from eight cards to five.' },
-      { title: 'Contest the easier bonus', body: 'Longest Road and Largest Army are each worth 2 VP. Compare the current leader and the gap to the threshold; contest the less-defended bonus rather than racing both.', hint: 'The sandbox shows the current road and Knight counts for comparison.' },
+      { title: 'Choose a scoring route', body: 'The goal is 10 victory points. An Ore–Wheat–Sheep route builds cities (2 VP each) and can use Knights to compete for Largest Army (+2 VP). An expansion route adds settlements (1 VP each) and roads toward Longest Road (+2 VP). Pick one route that fits the resources your settlements produce.', hint: 'Choose the route you would focus on; you can change your mind in a real game.' },
+      { title: 'Protect your hand before a 7', body: 'You have 8 lumber. If a 7 rolls now, you discard floor(8 ÷ 2) = 4 cards. A 4:1 bank trade changes 4 lumber into 1 ore, leaving 5 cards and avoiding the discard.', hint: 'Trade exactly 4 lumber for 1 ore, then compare your hand size.' },
+      { title: 'Choose one 2-VP bonus to target', body: 'Both Longest Road and Largest Army are worth 2 VP. Here, you have 4 roads and need 5; the bot has 0. You have 2 Knights while the bot has 3, so you need 2 more Knights to take the lead. Choose the closer target instead of racing both.', hint: 'Compare the live road and Knight counts, then choose one bonus.' },
+      { title: 'Your plan to reach 10 VP', body: 'A focused scoring route plus one achievable bonus is a clearer plan than chasing everything. Review your choices and current score, then finish the tutorial.', hint: 'Your selected route and bonus appear below.' },
     ],
   },
 ];
@@ -115,8 +117,9 @@ export interface TutorialRun {
   game: GameState;
   step: number;
   choice?: string;
+  strategyBonus?: 'longest-road' | 'largest-army';
   lessonVersion?: number;
-  history?: { game: GameState; step: number; choice?: string }[];
+  history?: { game: GameState; step: number; choice?: string; strategyBonus?: 'longest-road' | 'largest-army' }[];
 }
 
 export interface TutorialProgress {
@@ -175,8 +178,9 @@ function give(state: GameState, playerId: string, counts: Partial<Record<Resourc
   for (const resource of Object.keys(player.resources) as Resource[]) player.resources[resource] = counts[resource] ?? 0;
 }
 
-function findRoadPath(state: GameState, length: number): { vertices: string[]; edges: string[] } {
+function findRoadPath(state: GameState, length: number, validStart: (vertex: string) => boolean = () => true): { vertices: string[]; edges: string[] } {
   for (const start of Object.keys(state.board.vertices)) {
+    if (!validStart(start)) continue;
     const vertices = [start];
     const edges: string[] = [];
     const visit = (vertex: string): boolean => {
@@ -198,8 +202,8 @@ function findRoadPath(state: GameState, length: number): { vertices: string[]; e
   throw new Error(`No road path of length ${length} exists on this board`);
 }
 
-function seedRoadNetwork(state: GameState, roadCount: number): { vertices: string[]; edges: string[] } {
-  const path = findRoadPath(state, roadCount + 1);
+function seedRoadNetwork(state: GameState, roadCount: number, validStart?: (vertex: string) => boolean): { vertices: string[]; edges: string[] } {
+  const path = findRoadPath(state, roadCount + 1, validStart);
   state.buildings[path.vertices[0]] = { owner: TUTORIAL_PLAYER, type: 'settlement' };
   state.players[0].settlementsLeft--;
   for (const edge of path.edges.slice(0, roadCount)) {
@@ -311,7 +315,7 @@ export function createTutorialGame(lessonId: string, setupGame?: GameState): Gam
     return main;
   }
   if (lessonId === 'strategy') {
-    seedRoadNetwork(main, 4);
+    seedRoadNetwork(main, 4, (vertex) => !main.board.ports.some((port) => port.vertices.includes(vertex)));
     main.players[0].knightsPlayed = 2;
     main.players[1].knightsPlayed = 3;
     main.players[0].devCards = [{ type: 'knight', boughtOnTurn: 2 }];
