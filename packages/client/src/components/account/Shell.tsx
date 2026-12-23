@@ -73,7 +73,7 @@ export function Shell({ children }: { children: ReactNode }) {
       {tutorialWelcomeOpen && (
         <Modal label="Catan tutorial welcome" onClose={dismissTutorialWelcome}>
           <div className="p-6">
-            <h2 className="text-xl font-bold">Hey fatty, ready to learn how to win?</h2>
+            <h2 className="text-xl font-bold">Hey, Catanist—ready to learn how to win?</h2>
             <p className="mt-3 text-sm leading-relaxed text-ink2">
               “I’m just here for fun” is what people say when their settlements stop scoring. Let’s give you a better excuse. 😄
             </p>
