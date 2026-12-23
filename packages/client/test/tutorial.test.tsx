@@ -4,6 +4,7 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 import {
   applyAction,
   getLegalMoves,
+  totalResources,
   tradeRatio,
   validateAction,
   vertexPips,
@@ -16,6 +17,7 @@ import {
   TUTORIAL_PLAYER,
   TUTORIAL_STORAGE_KEY,
   DEVELOPMENT_LESSON_VERSION,
+  STRATEGY_LESSON_VERSION,
   createTutorialGame,
   deterministicBotDiscard,
   bestSetupVertex,
@@ -209,6 +211,40 @@ describe('isolated tutorial sandbox', () => {
       expect(readTutorialProgress().completed).not.toContain('development');
     });
     expect(screen.getByRole('heading', { name: 'Buy a Knight' })).toBeTruthy();
+  });
+
+  it('walks through a clear 10 VP plan and ends with a recap', async () => {
+    const { container } = render(<TutorialPage lessonId="strategy" />);
+    fireEvent.click(screen.getByRole('button', { name: 'Choose expansion and Longest Road' }));
+    await screen.findByRole('heading', { name: 'Protect your hand before a 7' });
+
+    fireEvent.click(screen.getByRole('button', { name: /Trade 4 lumber/ }));
+    await screen.findByRole('heading', { name: 'Choose one 2-VP bonus to target' });
+    expect(totalResources(readTutorialProgress().runs.strategy.game.players[0].resources)).toBe(5);
+
+    fireEvent.click(screen.getByRole('button', { name: /Target Longest Road/ }));
+    await screen.findByRole('heading', { name: 'Your plan to reach 10 VP' });
+    expect(container.textContent).toContain('Your route: Expansion. Your bonus target: Longest Road (+2 VP).');
+    expect(readTutorialProgress().runs.strategy.choice).toBe('expansion');
+    expect(readTutorialProgress().runs.strategy.strategyBonus).toBe('longest-road');
+    fireEvent.click(screen.getByRole('button', { name: 'Finish the 10 VP lesson' }));
+    await screen.findByRole('heading', { name: 'Lesson complete' });
+    expect(readTutorialProgress().completed).toContain('strategy');
+  });
+
+  it('resets progress from the previous 10 VP lesson sequence', async () => {
+    writeTutorialProgress({
+      version: 1,
+      completed: ['strategy'],
+      runs: { strategy: { game: createTutorialGame('strategy'), step: 3, choice: 'longest-road' } },
+    });
+    render(<TutorialPage lessonId="strategy" />);
+    await waitFor(() => {
+      expect(readTutorialProgress().runs.strategy.step).toBe(0);
+      expect(readTutorialProgress().runs.strategy.lessonVersion).toBe(STRATEGY_LESSON_VERSION);
+      expect(readTutorialProgress().completed).not.toContain('strategy');
+    });
+    expect(screen.getByRole('heading', { name: 'Choose a scoring route' })).toBeTruthy();
   });
 
   it('persists and resets only tutorial progress in local storage', () => {

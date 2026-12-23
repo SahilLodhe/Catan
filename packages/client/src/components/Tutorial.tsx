@@ -21,6 +21,7 @@ import {
   TUTORIAL_BOT,
   TUTORIAL_BOT_TWO,
   DEVELOPMENT_LESSON_VERSION,
+  STRATEGY_LESSON_VERSION,
   TUTORIAL_LESSONS,
   TUTORIAL_PLAYER,
   type TutorialLesson,
@@ -67,6 +68,12 @@ function initialLoad(): { progress: TutorialProgress; error: string | null } {
 function createLessonGame(lessonId: string, progress: TutorialProgress): GameState {
   const setupGame = lessonId === 'resources' ? progress.runs.setup?.game : undefined;
   return createTutorialGame(lessonId, setupGame);
+}
+
+function lessonVersionFor(lessonId: string): number | undefined {
+  if (lessonId === 'development') return DEVELOPMENT_LESSON_VERSION;
+  if (lessonId === 'strategy') return STRATEGY_LESSON_VERSION;
+  return undefined;
 }
 
 function TutorialSpotlight({ target }: { target: string | null }) {
@@ -313,13 +320,15 @@ function ActiveLesson({
   const isComplete = step >= lesson.steps.length || progress.completed.includes(lesson.id);
 
   function save(nextGame: GameState, nextStep = step, choice = run.choice, completed = false): void {
-    const history = [...(run.history ?? []), { game, step, choice }].slice(-30);
+    const history = [...(run.history ?? []), { game, step, choice, strategyBonus: run.strategyBonus }].slice(-30);
+    const lessonVersion = lessonVersionFor(lesson.id);
     const nextRun = {
       game: nextGame,
       step: nextStep,
       choice,
+      strategyBonus: run.strategyBonus,
       history,
-      ...(lesson.id === 'development' ? { lessonVersion: DEVELOPMENT_LESSON_VERSION } : {}),
+      ...(lessonVersion === undefined ? {} : { lessonVersion }),
     };
     setFeedback(null);
     onRun(nextRun, completed || nextStep >= lesson.steps.length);
@@ -501,14 +510,21 @@ function ActiveLesson({
 
   function selectStep(stepIndex: number): void {
     if (stepIndex < 0 || stepIndex > lesson.steps.length) return;
-    const nextRun = { ...run, step: stepIndex, history: [...(run.history ?? []), { game, step, choice: run.choice }].slice(-30) };
+    const nextRun = { ...run, step: stepIndex, history: [...(run.history ?? []), { game, step, choice: run.choice, strategyBonus: run.strategyBonus }].slice(-30) };
     onRun(nextRun, stepIndex >= lesson.steps.length);
     setFeedback(null);
     setHint(false);
   }
 
   function setChoice(choice: string, nextStep = step + 1): void {
-    const nextRun = { ...run, choice, step: nextStep, history: [...(run.history ?? []), { game, step, choice: run.choice }].slice(-30) };
+    const history = [...(run.history ?? []), { game, step, choice: run.choice, strategyBonus: run.strategyBonus }].slice(-30);
+    if (lesson.id === 'strategy' && step === 2) {
+      if (choice !== 'longest-road' && choice !== 'largest-army') return;
+      onRun({ ...run, strategyBonus: choice, step: nextStep, history }, nextStep >= lesson.steps.length);
+      setFeedback(null);
+      return;
+    }
+    const nextRun = { ...run, choice, step: nextStep, history };
     onRun(nextRun, nextStep >= lesson.steps.length);
     setFeedback(null);
   }
@@ -610,6 +626,7 @@ function ActiveLesson({
     if (lesson.id === 'strategy') {
       if (step === 0) setChoice('expansion');
       else if (step === 1) attempt({ type: 'BANK_TRADE', playerId: TUTORIAL_PLAYER, give: 'lumber', receive: 'ore' });
+      else if (step === 2) setChoice('longest-road');
       else finishInstruction();
     }
   }
@@ -734,6 +751,7 @@ function ActiveLesson({
               view={view}
               moves={moves}
               choice={run.choice}
+              strategyBonus={run.strategyBonus}
               onAction={attempt}
               onChoice={setChoice}
               onFinish={finishInstruction}
@@ -766,7 +784,7 @@ function tutorialControlTarget(lessonId: string, step: number, game: GameState):
   if (lessonId === 'robber' && step === 3) return 'steal-bot';
   if (lessonId === 'development' && step === 2 && game.phase === 'steal') return 'steal-bot';
   if (lessonId === 'development') return ['buy', 'try-knight', 'play-knight', 'advance-turn', 'road-building', null, null, 'advance-turn', 'year-plenty', 'advance-turn', 'monopoly', 'finish'][step] ?? null;
-  if (lessonId === 'strategy') return ['plan', 'hoard', 'bonus-road'][step] ?? null;
+  if (lessonId === 'strategy') return ['plan', 'hoard', 'bonus-road', 'finish-strategy'][step] ?? null;
   if (lessonId === 'setup' && step === 0) return null;
   if (lessonId === 'building' || lessonId === 'robber') return null;
   if (game.phase === 'roll') return 'roll';
@@ -780,6 +798,7 @@ function PracticeControls({
   view,
   moves,
   choice,
+  strategyBonus,
   onAction,
   onChoice,
   onFinish,
@@ -792,6 +811,7 @@ function PracticeControls({
   view: PublicGameView;
   moves: Action[];
   choice?: string;
+  strategyBonus?: TutorialRun['strategyBonus'];
   onAction: (action: Action) => void;
   onChoice: (choice: string, nextStep?: number) => void;
   onFinish: () => void;
@@ -865,18 +885,39 @@ function PracticeControls({
       <div className="flex flex-col gap-2">
         {targetButton('plan', 'Choose Ore–Wheat–Sheep', () => onChoice('ore-wheat-sheep'), 'primary')}
         {targetButton('plan-expansion', 'Choose expansion and Longest Road', () => onChoice('expansion'))}
-        <p className="text-xs text-ink2">Cities are 2 VP; Largest Army and Longest Road are each 2 VP.</p>
+        <p className="text-xs text-ink2">Cities are 2 VP; settlements are 1 VP. Both Largest Army and Longest Road add 2 VP.</p>
       </div>
     );
-    if (step === 1) return <>{targetButton('hoard', 'Trade 4 lumber → 1 ore', () => onAction({ type: 'BANK_TRADE', playerId: me, give: 'lumber', receive: 'ore' }), 'primary')}<p className="text-xs text-ink2">This drops the practice hand below the 7-card danger zone.</p></>;
+    if (step === 1) {
+      const lumberRatio = tradeRatio(game, me, 'lumber');
+      const handSize = totalResources(game.players.find((player) => player.id === me)!.resources);
+      return <>{targetButton('hoard', `Trade ${lumberRatio} lumber → 1 ore (${lumberRatio}:1)`, () => onAction({ type: 'BANK_TRADE', playerId: me, give: 'lumber', receive: 'ore' }), 'primary')}<p className="text-xs text-ink2">You hold {handSize} cards. This trade reduces your hand to {handSize - lumberRatio + 1}, below the 7-card discard threshold.</p></>;
+    }
+    if (step === 2) {
+      const ownRoads = game.longestRoad.lengths[me] ?? 0;
+      const botRoads = game.longestRoad.lengths[TUTORIAL_BOT] ?? 0;
+      const ownKnights = game.players.find((player) => player.id === me)!.knightsPlayed;
+      const botKnights = game.players.find((player) => player.id === TUTORIAL_BOT)!.knightsPlayed;
+      const roadsNeeded = Math.max(1, Math.max(5, botRoads + 1) - ownRoads);
+      const knightsNeeded = Math.max(1, Math.max(3, botKnights + 1) - ownKnights);
+      return (
+        <div className="flex flex-col gap-2 text-sm">
+          <p>Longest Road: you {ownRoads}, bot {botRoads}; you need {roadsNeeded} more connected {roadsNeeded === 1 ? 'road' : 'roads'} to reach the lead and 5-road minimum.</p>
+          <p>Largest Army: you {ownKnights}, bot {botKnights}; you need {knightsNeeded} more {knightsNeeded === 1 ? 'Knight' : 'Knights'} to reach the lead and 3-Knight minimum.</p>
+          <p>Choose one bonus to focus on; both are worth 2 VP.</p>
+          {targetButton('bonus-road', `Target Longest Road · ${roadsNeeded} more`, () => onChoice('longest-road'), 'primary')}
+          {targetButton('bonus-army', `Target Largest Army · ${knightsNeeded} more`, () => onChoice('largest-army'))}
+        </div>
+      );
+    }
+    const selectedPlan = choice === 'ore-wheat-sheep' ? 'Ore–Wheat–Sheep' : choice === 'expansion' ? 'Expansion' : 'no route selected';
+    const selectedBonus = strategyBonus === 'longest-road' ? 'Longest Road' : strategyBonus === 'largest-army' ? 'Largest Army' : 'no bonus selected';
     return (
       <div className="flex flex-col gap-2 text-sm">
-        <p>Your road: <b>{game.longestRoad.lengths[me]}</b>; bot road: <b>{game.longestRoad.lengths[TUTORIAL_BOT]}</b>. Five roads can earn +2 VP.</p>
-        <p>Your Knights: <b>{game.players[0].knightsPlayed}</b>; bot Knights: <b>{game.players[1].knightsPlayed}</b>. You need 3 and a unique lead for +2 VP.</p>
-        <p>Selected plan: <b>{choice === 'ore-wheat-sheep' ? 'Ore–Wheat–Sheep' : choice === 'expansion' ? 'Expansion / Longest Road' : runChoicePlaceholder(view, me)}</b></p>
-        <p className="text-xs text-ink2">In this scenario the road bonus is less contested: one more segment versus two more Knights to overtake the bot.</p>
-        {targetButton('bonus-road', 'Pursue the less-contested Longest Road', () => onChoice('longest-road', 3), 'primary')}
-        {targetButton('bonus-army', 'Pursue Largest Army instead', () => onChoice('largest-army', 3))}
+        <p>Goal: 10 VP. {runChoicePlaceholder(view, me)}.</p>
+        <p>Your route: <b>{selectedPlan}</b>. Your bonus target: <b>{selectedBonus}</b> (+2 VP).</p>
+        <p>Focus on the chosen scoring route, keep your hand manageable before a 7, and use your opponents’ progress to adjust your bonus race.</p>
+        {targetButton('finish-strategy', 'Finish the 10 VP lesson', onFinish, 'primary')}
       </div>
     );
   }
@@ -894,14 +935,15 @@ export function TutorialPage({ lessonId }: { lessonId?: string }) {
   const [storageError, setStorageError] = useState(loaded.error);
   const lesson = TUTORIAL_LESSONS.find((candidate) => candidate.id === lessonId);
   const savedRun = lesson ? progress.runs[lesson.id] : undefined;
-  const resetDevelopmentRun = lesson?.id === 'development' && savedRun?.lessonVersion !== DEVELOPMENT_LESSON_VERSION;
+  const lessonVersion = lesson ? lessonVersionFor(lesson.id) : undefined;
+  const resetVersionedRun = lessonVersion !== undefined && savedRun?.lessonVersion !== lessonVersion;
   const run = lesson
-    ? resetDevelopmentRun
-      ? { game: createLessonGame(lesson.id, progress), step: 0, lessonVersion: DEVELOPMENT_LESSON_VERSION }
+    ? resetVersionedRun
+      ? { game: createLessonGame(lesson.id, progress), step: 0, lessonVersion }
       : savedRun ?? {
           game: createLessonGame(lesson.id, progress),
           step: 0,
-          ...(lesson.id === 'development' ? { lessonVersion: DEVELOPMENT_LESSON_VERSION } : {}),
+          ...(lessonVersion === undefined ? {} : { lessonVersion }),
         }
     : null;
 
@@ -918,7 +960,8 @@ export function TutorialPage({ lessonId }: { lessonId?: string }) {
   useEffect(() => {
     if (!lesson) return;
     const saved = progress.runs[lesson.id];
-    if (lesson.id === 'development' && saved && saved.lessonVersion !== DEVELOPMENT_LESSON_VERSION) {
+    const version = lessonVersionFor(lesson.id);
+    if (version !== undefined && saved && saved.lessonVersion !== version) {
       persist({
         ...progress,
         completed: progress.completed.filter((id) => id !== lesson.id),
@@ -927,7 +970,7 @@ export function TutorialPage({ lessonId }: { lessonId?: string }) {
           [lesson.id]: {
             game: createLessonGame(lesson.id, progress),
             step: 0,
-            lessonVersion: DEVELOPMENT_LESSON_VERSION,
+            lessonVersion: version,
           },
         },
       });
@@ -941,7 +984,7 @@ export function TutorialPage({ lessonId }: { lessonId?: string }) {
         [lesson.id]: {
           game: createLessonGame(lesson.id, progress),
           step: 0,
-          ...(lesson.id === 'development' ? { lessonVersion: DEVELOPMENT_LESSON_VERSION } : {}),
+          ...(version === undefined ? {} : { lessonVersion: version }),
         },
       },
     });
@@ -965,15 +1008,16 @@ export function TutorialPage({ lessonId }: { lessonId?: string }) {
 
   function start(lessonToStart: TutorialLesson, restart = false): void {
     const saved = progress.runs[lessonToStart.id];
-    const resetDevelopment = lessonToStart.id === 'development' && saved?.lessonVersion !== DEVELOPMENT_LESSON_VERSION;
-    const activeRun = restart || resetDevelopment || !saved
+    const version = lessonVersionFor(lessonToStart.id);
+    const resetVersionedLesson = version !== undefined && saved?.lessonVersion !== version;
+    const activeRun = restart || resetVersionedLesson || !saved
       ? {
           game: createLessonGame(lessonToStart.id, progress),
           step: 0,
-          ...(lessonToStart.id === 'development' ? { lessonVersion: DEVELOPMENT_LESSON_VERSION } : {}),
+          ...(version === undefined ? {} : { lessonVersion: version }),
         }
       : saved;
-    const completed = restart || resetDevelopment ? progress.completed.filter((id) => id !== lessonToStart.id) : progress.completed;
+    const completed = restart || resetVersionedLesson ? progress.completed.filter((id) => id !== lessonToStart.id) : progress.completed;
     persist({ ...progress, completed, runs: { ...progress.runs, [lessonToStart.id]: activeRun } });
     window.location.hash = `#/tutorial/${lessonToStart.id}`;
   }
