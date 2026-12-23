@@ -8,6 +8,7 @@ import { SignInCard } from './components/account/SignIn';
 import { GameScreen } from './components/GameScreen';
 import { Lobby } from './components/Lobby';
 import { RoomLobby } from './components/RoomLobby';
+import { TutorialPage } from './components/Tutorial';
 import { useRoute } from './lib/route';
 import { cx } from './lib/theme';
 import { store, useStore } from './store';
@@ -31,6 +32,7 @@ function Pages() {
     case 'dashboard': return <DashboardPage />;
     case 'friends': return <FriendsPage />;
     case 'games': return <ArchivePage />;
+    case 'tutorial': return <TutorialPage lessonId={route.lessonId} />;
     case 'game': return <ArchivedGamePage id={route.id} />;
     case 'profile': return <ProfilePage id={route.id} />;
     default: return <Lobby />;

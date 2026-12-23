@@ -7,6 +7,7 @@ import { RES, TERRAIN_FILL, TERRAIN_LABEL, cx, playerColor } from '../lib/theme'
 export type Armed = 'road' | 'settlement' | 'city' | null;
 
 type Hover = { kind: 'vertex'; id: VertexId } | { kind: 'edge'; id: EdgeId } | { kind: 'hex'; id: HexId } | null;
+export type BoardSpot = Exclude<Hover, null>;
 type VertexTarget = { kind: 'settlement' | 'city'; action: Action };
 
 interface Props {
@@ -18,6 +19,10 @@ interface Props {
   onAct: (a: Action) => void;
   /** Ring a spot in red: used by the post-game audit to show where a flagged move was made. */
   mark?: { kind: 'vertex' | 'edge' | 'hex'; id: string } | null;
+  /** Spotlight a board location during a guided tutorial. */
+  spotlight?: BoardSpot | null;
+  /** Makes otherwise-invalid board locations explainable in a guided tutorial. */
+  onAttempt?: (spot: BoardSpot) => void;
   /** Show the terrain key under the board (default true). */
   legend?: boolean;
 }
@@ -56,7 +61,7 @@ function Robber({ at, ghost }: { at: Pt; ghost?: boolean }) {
 /** Where the robber stands on a hex: off to the side so the number token stays readable. */
 const robberAt = (c: Pt): Pt => ({ x: c.x - S * 0.46, y: c.y + S * 0.22 });
 
-export function Board({ board, view, me, moves, armed, onAct, mark = null, legend = true }: Props) {
+export function Board({ board, view, me, moves, armed, onAct, mark = null, spotlight = null, onAttempt, legend = true }: Props) {
   const layout = useMemo(() => buildLayout(board), [board]);
   const [hover, setHover] = useState<Hover>(null);
   const myColor = playerColor(seatOf(view, me));
@@ -176,12 +181,18 @@ export function Board({ board, view, me, moves, armed, onAct, mark = null, legen
         {[...eTargets.entries()].map(([e, action]) => {
           const [a, b] = layout.edge[e];
           const hot = hover?.kind === 'edge' && hover.id === e;
+          const focused = spotlight?.kind === 'edge' && spotlight.id === e;
           return (
-            <g key={e}>
+            <g key={e} {...((onAttempt || spotlight) ? { 'data-tutorial-target': `edge:${e}` } : {})}>
               {hot ? (
                 <>
                   <line x1={a.x} y1={a.y} x2={b.x} y2={b.y} stroke="#111" strokeWidth={8} strokeLinecap="round" opacity={0.6} pointerEvents="none" />
                   <line x1={a.x} y1={a.y} x2={b.x} y2={b.y} stroke={myColor} strokeWidth={5} strokeLinecap="round" opacity={0.75} pointerEvents="none" />
+                </>
+              ) : focused ? (
+                <>
+                  <line x1={a.x} y1={a.y} x2={b.x} y2={b.y} stroke="#fff" strokeWidth={13} strokeLinecap="round" opacity={0.3} pointerEvents="none" />
+                  <line x1={a.x} y1={a.y} x2={b.x} y2={b.y} stroke="#fff" strokeWidth={7} strokeLinecap="round" pointerEvents="none" />
                 </>
               ) : (
                 <line x1={a.x} y1={a.y} x2={b.x} y2={b.y} stroke="#fff" strokeWidth={4} strokeLinecap="round" strokeDasharray="2 7" className="target-pulse" pointerEvents="none" />
@@ -197,6 +208,7 @@ export function Board({ board, view, me, moves, armed, onAct, mark = null, legen
                 role="button"
                 tabIndex={0}
                 aria-label="Build a road here"
+                {...((onAttempt || spotlight) ? { 'data-tutorial-target': `edge:${e}` } : {})}
                 className="cursor-pointer"
                 onPointerEnter={() => setHover({ kind: 'edge', id: e })}
                 onFocus={() => setHover({ kind: 'edge', id: e })}
@@ -206,6 +218,26 @@ export function Board({ board, view, me, moves, armed, onAct, mark = null, legen
             </g>
           );
         })}
+
+        {onAttempt && Object.entries(layout.edge).filter(([id]) => !eTargets.has(id)).map(([id, [a, b]]) => (
+          <line
+            key={`attempt-${id}`}
+            x1={a.x}
+            y1={a.y}
+            x2={b.x}
+            y2={b.y}
+            stroke="transparent"
+            strokeWidth={18}
+            strokeLinecap="round"
+            role="button"
+            tabIndex={0}
+            aria-label="Try this road location"
+            data-tutorial-target={`edge:${id}`}
+            className="cursor-pointer"
+            onClick={() => onAttempt({ kind: 'edge', id })}
+            onKeyDown={(ev) => (ev.key === 'Enter' || ev.key === ' ') && onAttempt({ kind: 'edge', id })}
+          />
+        ))}
 
         {Object.entries(view.buildings).map(([v, b]) => (
           <Piece key={v} at={layout.vertex[v]} type={b.type} color={owner(b.owner)} />
@@ -219,9 +251,11 @@ export function Board({ board, view, me, moves, armed, onAct, mark = null, legen
             const p = layout.vertex[v];
             const t = vTargets.get(v);
             const hot = hover?.kind === 'vertex' && hover.id === v;
+            const focused = spotlight?.kind === 'vertex' && spotlight.id === v;
             return (
-              <g key={v}>
+              <g key={v} {...((onAttempt || spotlight) ? { 'data-tutorial-target': `vertex:${v}` } : {})}>
                 {t && !hot && <circle cx={p.x} cy={p.y} r={S * 0.2} fill="none" stroke="#fff" strokeWidth={2.4} strokeDasharray="3 3" className="target-pulse" pointerEvents="none" />}
+                {focused && <circle cx={p.x} cy={p.y} r={S * 0.42} fill="rgba(255,255,255,0.12)" stroke="#fff" strokeWidth={3} pointerEvents="none" />}
                 {t && hot && <Piece at={p} type={t.kind} color={myColor} ghost />}
                 <circle
                   cx={p.x}
@@ -229,11 +263,11 @@ export function Board({ board, view, me, moves, armed, onAct, mark = null, legen
                   r={S * 0.27}
                   fill="transparent"
                   className={t ? 'cursor-pointer' : undefined}
-                  {...(t ? { role: 'button', tabIndex: 0, 'aria-label': `Build a ${t.kind} here` } : {})}
+                  {...(t || onAttempt ? { role: 'button', tabIndex: 0, 'aria-label': t ? `Build a ${t.kind} here` : 'Try this settlement location', 'data-tutorial-target': `vertex:${v}` } : {})}
                   onPointerEnter={() => setHover({ kind: 'vertex', id: v })}
                   onFocus={() => t && setHover({ kind: 'vertex', id: v })}
-                  onClick={() => t && onAct(t.action)}
-                  onKeyDown={(ev) => t && (ev.key === 'Enter' || ev.key === ' ') && onAct(t.action)}
+                  onClick={() => t ? onAct(t.action) : onAttempt?.({ kind: 'vertex', id: v })}
+                  onKeyDown={(ev) => (ev.key === 'Enter' || ev.key === ' ') && (t ? onAct(t.action) : onAttempt?.({ kind: 'vertex', id: v }))}
                 />
               </g>
             );
@@ -242,24 +276,24 @@ export function Board({ board, view, me, moves, armed, onAct, mark = null, legen
         {/* Robber destinations. */}
         {layout.hexes.map(({ hex, points, c }) => {
           const action = hTargets.get(hex.id);
-          if (!action) return null;
+          if (!action && !onAttempt) return null;
           const hot = hover?.kind === 'hex' && hover.id === hex.id;
+          const focused = spotlight?.kind === 'hex' && spotlight.id === hex.id;
+          const current = hex.id === view.robberHex;
           return (
-            <g key={hex.id}>
+            <g key={hex.id} {...((onAttempt || spotlight) ? { 'data-tutorial-target': `hex:${hex.id}` } : {})}>
               <polygon
                 points={points}
-                fill={hot ? 'rgba(255,255,255,0.28)' : 'rgba(255,255,255,0.08)'}
-                stroke="#fff"
-                strokeWidth={hot ? 3 : 2}
-                strokeDasharray={hot ? undefined : '5 4'}
-                className={cx('cursor-pointer', !hot && 'target-pulse')}
-                role="button"
-                tabIndex={0}
-                aria-label={`Move the robber to the ${TERRAIN_LABEL[hex.terrain]} hex`}
+                fill={focused ? 'rgba(255,255,255,0.32)' : hot ? 'rgba(255,255,255,0.28)' : action ? 'rgba(255,255,255,0.08)' : 'transparent'}
+                stroke={focused ? '#fff' : action ? '#fff' : 'transparent'}
+                strokeWidth={focused ? 4 : hot ? 3 : 2}
+                strokeDasharray={hot || focused ? undefined : '5 4'}
+                className={cx((action || onAttempt) && !current && 'cursor-pointer', action && !hot && !focused && 'target-pulse')}
+                {...(action || onAttempt ? { role: 'button', tabIndex: 0, 'aria-label': `Move the robber to the ${TERRAIN_LABEL[hex.terrain]} hex`, 'data-tutorial-target': `hex:${hex.id}` } : {})}
                 onPointerEnter={() => setHover({ kind: 'hex', id: hex.id })}
                 onFocus={() => setHover({ kind: 'hex', id: hex.id })}
-                onClick={() => onAct(action)}
-                onKeyDown={(ev) => (ev.key === 'Enter' || ev.key === ' ') && onAct(action)}
+                onClick={() => action ? onAct(action) : onAttempt?.({ kind: 'hex', id: hex.id })}
+                onKeyDown={(ev) => (ev.key === 'Enter' || ev.key === ' ') && (action ? onAct(action) : onAttempt?.({ kind: 'hex', id: hex.id }))}
               />
               {hot && <Robber at={robberAt(c)} ghost />}
             </g>

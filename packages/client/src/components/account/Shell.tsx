@@ -10,6 +10,7 @@ const NAV: { name: Route['name']; href: string; label: string; needsAccount?: bo
   { name: 'dashboard', href: '#/dashboard', label: 'Dashboard', needsAccount: true },
   { name: 'friends', href: '#/friends', label: 'Friends', needsAccount: true },
   { name: 'games', href: '#/games', label: 'Game archive', needsAccount: true },
+  { name: 'tutorial', href: '#/tutorial', label: 'Tutorial' },
 ];
 
 /** Top bar for everything outside a game: navigation, and who you are signed in as. */

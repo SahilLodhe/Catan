@@ -2,6 +2,13 @@
 
 Repo containing code for catan board game
 
+## Tutorial
+
+The client navigation includes a hands-on tutorial. Lessons use the shared rules engine in a
+deterministic, client-only sandbox; they do not create Socket.IO rooms, save match results, or
+change ratings. Lesson progress and resumable sandbox state are stored in the browser's
+`localStorage`.
+
 ## Environments and hosting
 
 Use `dev` for ongoing integration, `staging` for release candidates, and `main` for production.
