@@ -17,13 +17,13 @@ beforeEach(() => vi.clearAllMocks());
 
 const counts = (overrides = {}) => ({ brick: 0, lumber: 0, wool: 0, grain: 0, ore: 0, ...overrides });
 
-function setup(hand = counts({ ore: 4 }), port = null) {
+function setup(hand = counts({ ore: 4 }), port = null, currentPlayerIndex = 0) {
   const initial = createGame({ players: ['p1', 'p2', 'p3'].map((id) => ({ id, name: id })), seed: 9 });
   let state = {
     ...initial,
     phase: 'main',
     turn: 1,
-    currentPlayerIndex: 0,
+    currentPlayerIndex,
     setup: null,
     players: initial.players.map((p) => p.id === 'p1' ? { ...p, resources: hand } : p),
   };
@@ -115,5 +115,23 @@ describe('trade flow', () => {
       give: counts({ ore: 1 }),
       get: counts({ wool: 1 }),
     });
+  });
+
+  it("explains that bank and player trades are unavailable during another player's turn", () => {
+    setup(counts({ ore: 4 }), null, 1);
+    render(<GameScreen />);
+    fireEvent.click(screen.getByRole('button', { name: 'Ore, 4 in hand' }));
+    for (let selected = 1; selected < 4; selected++) {
+      fireEvent.click(screen.getByRole('button', { name: `Ore, 4 in hand, ${selected} selected` }));
+    }
+    fireEvent.click(screen.getByRole('button', { name: 'requested Wool' }));
+
+    const message = screen.getByRole('status');
+    expect(message.textContent).toContain("You can't trade because it isn't your turn.");
+    expect(message.textContent).toContain("p2 is taking their turn");
+    expect(message.textContent).toContain('bank trades and player offers');
+    expect(screen.getByRole('button', { name: 'Trade 4 Ore for 1 Brick' }).disabled).toBe(true);
+    expect(screen.getByRole('button', { name: 'Offer to everyone' }).disabled).toBe(true);
+    expect(screen.queryByText(/open-offer limit/)).toBeNull();
   });
 });
