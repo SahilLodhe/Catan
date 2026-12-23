@@ -23,7 +23,7 @@ export interface CookieOpts {
 }
 
 export function setCookie(name: string, value: string, o: CookieOpts): string {
-  const attrs = [`${name}=${encodeURIComponent(value)}`, 'Path=/', 'HttpOnly', 'SameSite=Lax'];
+  const attrs = [`${name}=${encodeURIComponent(value)}`, 'Path=/', 'HttpOnly', o.secure ? 'SameSite=None' : 'SameSite=Lax'];
   if (o.maxAgeSec !== undefined) attrs.push(`Max-Age=${o.maxAgeSec}`);
   if (o.secure) attrs.push('Secure');
   return attrs.join('; ');

@@ -1,6 +1,7 @@
 import { type Action, analyzeMistakes, buildAwards, buildReplay, buildStats, createBot, createGame, generateScorecards, playGame, publicViewFor, START_RATING } from '@hex/shared';
 import { io as connect, type Socket } from 'socket.io-client';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
+import { setCookie } from '../src/accounts/auth';
 import { AccountsDb, type FinishedGame, cleanDisplayName, hashToken } from '../src/accounts/db';
 import { RateLimiter } from '../src/accounts/api';
 import { createGameServer, type GameServer } from '../src/server';
@@ -212,6 +213,13 @@ function browser() {
 }
 
 describe('sign-in over HTTP', () => {
+  it('allows secure session cookies to be sent by the cross-origin frontend', () => {
+    const cookie = setCookie('hex_session', 'token', { secure: true });
+    expect(cookie).toContain('SameSite=None');
+    expect(cookie).toContain('Secure');
+    expect(cookie).not.toContain('SameSite=Lax');
+  });
+
   it('reports what is available and who you are', async () => {
     const b = browser();
     expect((await b.api('GET', '/api/session')).json).toEqual({ user: null, providers: { google: false, dev: true } });
